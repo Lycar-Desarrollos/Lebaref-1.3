@@ -83,6 +83,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { QuoteForm } from "../forms/quote-form";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { justifyHooks } from "@/lib/pdf-justify";
 import type { Client } from "./client-manager";
 import * as XLSX from "xlsx";
 import { User } from "firebase/auth";
@@ -208,6 +209,7 @@ const downloadQuotePDF = async (quote: Quote) => {
 
     autoTable(doc, {
         startY: finalY + 2,
+        ...justifyHooks,
         didDrawPage: (data) => {
             if (data.pageNumber > lastDrawnPage) {
                drawHeader();
@@ -224,7 +226,7 @@ const downloadQuotePDF = async (quote: Quote) => {
         ]],
         body: quote.items.map((item, index) => [
             { content: index + 1, styles: { halign: 'center' } },
-            { content: item.description, styles: { halign: 'left' } },
+            { content: item.description, styles: { halign: 'justify' } },
             { content: item.unidad || 'PZA', styles: { halign: 'center' } },
             { content: (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right' } },
             { content: `$${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right' } },
@@ -307,21 +309,22 @@ const downloadQuotePDF = async (quote: Quote) => {
     const sectionsBody: any[] = [];
     if (quote.observations) {
         sectionsBody.push([{ content: 'Comentarios y Diagnóstico:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.observations, styles: { fontSize: 7, cellPadding: {top: 1, bottom: 4} } }]);
+        sectionsBody.push([{ content: quote.observations, styles: { fontSize: 7, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
     }
     if (quote.policies) {
         sectionsBody.push([{ content: 'Garantías:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.policies, styles: { fontSize: 6, cellPadding: {top: 1, bottom: 4} } }]);
+        sectionsBody.push([{ content: quote.policies, styles: { fontSize: 6, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
     }
     if (quote.paymentTerms) {
         sectionsBody.push([{ content: 'Condiciones de Pago:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.paymentTerms, styles: { fontSize: 7, cellPadding: {top: 1, bottom: 4} } }]);
+        sectionsBody.push([{ content: quote.paymentTerms, styles: { fontSize: 7, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
     }
 
     if (sectionsBody.length > 0) {
         autoTable(doc, {
             startY: finalY + 2,
             body: sectionsBody,
+            ...justifyHooks,
             theme: 'plain',
             styles: { overflow: 'linebreak', textColor: [0,0,0] },
             margin: { top: topMargin, left: pageMargin, right: pageMargin, bottom: bottomMargin },

@@ -37,6 +37,7 @@ import { useToast } from "@/hooks/use-toast";
 import { WorkOrderForm } from "@/components/forms/work-order-form";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { justifyHooks } from "@/lib/pdf-justify";
 import {
   collection, onSnapshot, deleteDoc, doc, serverTimestamp,
   runTransaction, updateDoc, getDoc, query, where, or,
@@ -338,7 +339,7 @@ const downloadPDF = (ot: WorkOrder) => {
       const hasSubs = subs.length > 0;
       tableBody.push([
         { content: i + 1,                               styles: { halign: "center" as const, fontStyle: hasSubs ? "bold" as const : "normal" as const } },
-        { content: item.description || "—",             styles: { halign: "left" as const, fontStyle: hasSubs ? "bold" as const : "normal" as const } },
+        { content: item.description || "—",             styles: { halign: "justify" as const, fontStyle: hasSubs ? "bold" as const : "normal" as const } },
         { content: item.unidad || (item as any).unit || "PZA", styles: { halign: "center" as const } },
         { content: (item.quantity || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 }), styles: { halign: "center" as const } },
       ]);
@@ -346,7 +347,7 @@ const downloadPDF = (ot: WorkOrder) => {
       subs.forEach((sub, sIdx) => {
         tableBody.push([
           { content: `${i + 1}.${sIdx + 1}`, styles: { ...subRowStyle, halign: "center" as const } },
-          { content: `   ${sub.description}`, styles: { ...subRowStyle, halign: "left" as const } },
+          { content: `   ${sub.description}`, styles: { ...subRowStyle, halign: "justify" as const } },
           { content: sub.unidad || "PZA", styles: { ...subRowStyle, halign: "center" as const } },
           { content: (sub.quantity || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 }), styles: { ...subRowStyle, halign: "center" as const } },
         ]);
@@ -363,6 +364,7 @@ const downloadPDF = (ot: WorkOrder) => {
 
   autoTable(doc, {
     startY: finalY + 3,
+    ...justifyHooks,
     didDrawPage: (data) => {
       if (data.pageNumber > lastPage) { drawHeader(); lastPage = data.pageNumber; }
     },
@@ -395,9 +397,10 @@ const downloadPDF = (ot: WorkOrder) => {
     }
     autoTable(doc, {
       startY: finalY + 4,
+      ...justifyHooks,
       body: [
         [{ content: "Comentarios, Diagnóstico e Instrucciones de Campo:", styles: { fontStyle: "bold", fontSize: 7.5, textColor: primaryColor } }],
-        [{ content: ot.observations, styles: { fontSize: 7, cellPadding: { top: 1.5, bottom: 4 } } }],
+        [{ content: ot.observations, styles: { fontSize: 7, halign: "justify" as const, cellPadding: { top: 1.5, bottom: 4 } } }],
       ],
       theme: "plain",
       styles: { overflow: "linebreak", textColor: [30, 41, 59] },

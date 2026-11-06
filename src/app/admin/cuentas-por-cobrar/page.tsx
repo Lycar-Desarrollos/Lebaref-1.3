@@ -1281,7 +1281,18 @@ export default function CuentasPorCobrarPage() {
     if (comment.trim()) {
       doc.setFont("helvetica", "normal").setFontSize(7.5).setTextColor(51, 65, 85);
       const lines = doc.splitTextToSize(`Nota: ${comment.trim()}`, pageW - 28);
-      doc.text(lines, 14, startY);
+      // Justificado por párrafo: la última línea de cada párrafo queda alineada a la izquierda
+      {
+        const noteWidth = pageW - 28;
+        const noteLineH = (doc.getFontSize() / doc.internal.scaleFactor) * doc.getLineHeightFactor();
+        let noteY = startY;
+        `Nota: ${comment.trim()}`.split(/\r?\n/).forEach((paragraph) => {
+          const pLines: string[] = doc.splitTextToSize(paragraph, noteWidth);
+          if (pLines.length === 0 || (pLines.length === 1 && pLines[0] === "")) { noteY += noteLineH; return; }
+          doc.text(pLines, 14, noteY, { align: "justify", maxWidth: noteWidth });
+          noteY += pLines.length * noteLineH;
+        });
+      }
       startY += lines.length * 3.8 + 3;
     }
 

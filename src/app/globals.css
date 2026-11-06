@@ -81,6 +81,9 @@
   }
   body {
     @apply bg-background text-foreground;
+    /* Justificar todos los textos por defecto (las clases text-left/center/right siguen teniendo prioridad) */
+    text-align: justify;
+    text-justify: inter-word;
     
   }
   /* Ocultar el ojito nativo del navegador (Chrome/Edge) en campos de contraseña */

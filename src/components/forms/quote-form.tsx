@@ -26,6 +26,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useState } from "react";
 import { Loader2, PlusCircle, Trash2, Check, ChevronsUpDown, History, FileSpreadsheet, Upload, ChevronRight, ChevronDown } from "lucide-react";
 import * as XLSX from "xlsx";
+import { buildTemplateRows, parseQuoteItemsRows } from "@/lib/quote-excel";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose, DialogDescription } from "@/components/ui/dialog";
 import type { Quote } from "@/components/admin/quote-manager";
 import { getValidQuoteTransitions } from "@/components/admin/quote-manager";
@@ -192,20 +193,13 @@ export function QuoteForm({
 
   // ─── Excel helpers ────────────────────────────────────────────────────────
   const downloadTemplate = () => {
-    const templateData = [
-      ["Descripción", "Unidad", "Cantidad", "Precio Unitario"],
-      ["Ejemplo: Mantenimiento de Aire Acondicionado Split", "Servicio", 1, 1500.00],
-      ["Ejemplo: Refrigerante R-410A", "KG", 2, 350.00],
-      ["Ejemplo: Filtro de aire", "PZA", 4, 120.00],
-    ];
-    const ws = XLSX.utils.aoa_to_sheet(templateData);
+    const ws = XLSX.utils.aoa_to_sheet(buildTemplateRows());
     // Ajustar anchos de columna
-    ws['!cols'] = [{ wch: 55 }, { wch: 12 }, { wch: 12 }, { wch: 18 }];
-    // Estilo de encabezado (solo disponible en xlsx pro, dejamos en basic)
+    ws['!cols'] = [{ wch: 8 }, { wch: 55 }, { wch: 12 }, { wch: 12 }, { wch: 18 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Partidas");
     XLSX.writeFile(wb, "plantilla_cotizacion.xlsx");
-    toast({ title: "Plantilla descargada", description: "Rellena el archivo y luego impórtalo con el botón \"Importar Excel\"." });
+    toast({ title: "Plantilla descargada", description: "Usa la columna \"No.\" como 1, 2, 3… para partidas y 2.1, 2.2… para sub-partidas. Luego impórtalo con \"Importar Excel\"." });
   };
 
   const handleImportExcel = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -219,25 +213,17 @@ export function QuoteForm({
         const sheetName = workbook.SheetNames[0];
         const sheet = workbook.Sheets[sheetName];
         const rows: (string | number)[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
-        // La primera fila es encabezado, saltarla
-        const dataRows = rows.slice(1).filter(row => String(row[0]).trim() !== "");
-        if (dataRows.length === 0) {
-          toast({ title: "Sin datos", description: "El archivo no contiene partidas válidas. Verifica que la primera fila sea el encabezado.", variant: "destructive" });
+        const result = parseQuoteItemsRows(rows);
+        if (result.items.length === 0) {
+          toast({ title: "Sin datos", description: "El archivo no contiene partidas válidas. Verifica que exista la columna \"Descripción\" en el encabezado.", variant: "destructive" });
           return;
         }
-        let importedCount = 0;
-        dataRows.forEach(row => {
-          const description = String(row[0] ?? "").trim();
-          const unidad = String(row[1] ?? "PZA").trim() || "PZA";
-          const quantity = parseFloat(String(row[2])) || 1;
-          const price = parseFloat(String(row[3])) || 0;
-          if (description) {
-            append({ description, unidad, quantity, price });
-            importedCount++;
-          }
-        });
-        toast({ title: `✅ ${importedCount} partida(s) importada(s)`, description: "Las partidas del Excel han sido agregadas a la cotización." });
+        result.items.forEach(item => append(item));
+        const subText = result.subPartidas > 0 ? ` y ${result.subPartidas} sub-partida(s)` : "";
+        const warn = result.orphanSubs > 0 ? ` ${result.orphanSubs} sub-partida(s) sin partida principal se agregaron como partidas.` : "";
+        toast({ title: `✅ ${result.partidas} partida(s)${subText} importada(s)`, description: `Las partidas del Excel han sido agregadas a la cotización.${warn}` });
       } catch (err) {
+        console.error("Error al importar Excel:", err);
         toast({ title: "Error al leer el archivo", description: "Verifica que sea un archivo .xlsx o .xls válido.", variant: "destructive" });
       }
     };
