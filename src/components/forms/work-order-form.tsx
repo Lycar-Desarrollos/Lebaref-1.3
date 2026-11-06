@@ -196,7 +196,30 @@ export function WorkOrderForm({
 
   const onSubmit = async (data: WorkOrderFormValues) => {
     setIsSubmitting(true);
-    await onSave(data as any);
+    const up = (v?: string) => (v ? v.toLocaleUpperCase('es-MX') : v || '');
+    const upperData: WorkOrderFormValues = {
+      ...data,
+      clientName: up(data.clientName),
+      clientAddress: up(data.clientAddress),
+      serviceAddress: up(data.serviceAddress),
+      responsable: up(data.responsable),
+      technician: up(data.technician),
+      tipoServicio: up(data.tipoServicio),
+      tipoTrabajo: up(data.tipoTrabajo),
+      equipoLugar: up(data.equipoLugar),
+      observations: up(data.observations),
+      items: (data.items || []).map((item) => ({
+        ...item,
+        description: up(item.description),
+        unidad: up(item.unidad || 'PZA'),
+        subItems: (item.subItems || []).map((sub) => ({
+          ...sub,
+          description: up(sub.description),
+          unidad: up(sub.unidad || 'PZA'),
+        })),
+      })),
+    };
+    await onSave(upperData as any);
     setIsSubmitting(false);
     onOpenChange(false);
   };

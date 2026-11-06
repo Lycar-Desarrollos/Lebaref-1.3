@@ -125,6 +125,7 @@ const downloadPDF = async (po: PurchaseOrder, quotes: Quote[]) => {
 
     // Addresses
     autoTable(doc, {
+        ...justifyHooks,
         body: [
             [
                 { content: 'FACTURAR A:', styles: { fontStyle: 'bold', textColor: [0,0,0], fontSize: 8 } },
@@ -151,6 +152,7 @@ const downloadPDF = async (po: PurchaseOrder, quotes: Quote[]) => {
     // Details Bar
     autoTable(doc, {
         startY: (doc as any).lastAutoTable.finalY + 5,
+        ...justifyHooks,
         body: [[
             { content: `COTIZACIÓN:\n${quoteDisplay}`},
             { content: `TIPO DE PAGO:\n${po.tipoPago || 'N/A'}`},

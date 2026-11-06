@@ -52,6 +52,7 @@ import {
 import { LOGO_BASE64 } from "@/lib/logo-base64";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { justifyHooks } from "@/lib/pdf-justify";
 import { format } from "date-fns";
 import { es } from "date-fns/locale";
 
@@ -282,13 +283,13 @@ export default function ConfiguracionPage() {
       doc.text("REPORTE DE CUENTAS POR COBRAR", textLeft, 13);
       doc.setFont("helvetica", "normal").setFontSize(8).setTextColor(100, 116, 139);
       doc.text("LEBAREF SERVICIO DE MANTENIMIENTO GENERAL", textLeft, 19);
-      doc.text(`Fecha de emisión: ${todayStr} | Período: ${prefs.defaultPeriod || "Este Mes"} | Moneda: MXN`, textLeft, 24);
+      doc.text(`FECHA DE EMISIÓN: ${todayStr.toUpperCase()} | PERÍODO: ${(prefs.defaultPeriod || "ESTE MES").toUpperCase()} | MONEDA: MXN`, textLeft, 24);
 
       // Company info (Right aligned)
       doc.setFontSize(7).setTextColor(90, 100, 110);
-      doc.text("Calle 33 No. 259 Num int 2 por 12 y 14 Col. Santa María Chuburna", pageW - 14, 11, { align: "right" });
-      doc.text("CP. 97138, Mérida, Yucatán | Tel: 990 101 0387", pageW - 14, 16, { align: "right" });
-      doc.text(prefs.summarySendEmail || "corporativo@lebaref.com", pageW - 14, 21, { align: "right" });
+      doc.text("CALLE 33 NO. 259 NUM INT 2 POR 12 Y 14 COL. SANTA MARÍA CHUBURNA", pageW - 14, 11, { align: "right" });
+      doc.text("CP. 97138, MÉRIDA, YUCATÁN | TEL: 990 101 0387", pageW - 14, 16, { align: "right" });
+      doc.text((prefs.summarySendEmail || "CORPORATIVO@LEBAREF.COM").toUpperCase(), pageW - 14, 21, { align: "right" });
 
       doc.setDrawColor(30, 62, 98).setLineWidth(0.8).line(14, 28, pageW - 14, 28);
 
@@ -330,7 +331,7 @@ export default function ConfiguracionPage() {
       // 3. Filters Description
       if (prefs.includeFiltersInPdfReport !== false) {
         doc.setFont("helvetica", "italic").setFontSize(7).setTextColor(100, 116, 139);
-        doc.text(`Filtros: Todos los registros de cartera | Período: ${prefs.defaultPeriod || "Este Mes"}`, 14, startY);
+        doc.text(`FILTROS: TODOS LOS REGISTROS DE CARTERA | PERÍODO: ${(prefs.defaultPeriod || "ESTE MES").toUpperCase()}`, 14, startY);
         startY += 4;
       }
 
@@ -343,6 +344,7 @@ export default function ConfiguracionPage() {
 
       autoTable(doc, {
         startY: startY + 2,
+        ...justifyHooks,
         head: [["Folio", "OT", "Factura", "Cliente", "Servicio", "Total", "Abonado", "Pendiente", "Emisión", "Vencimiento", "Mora", "Estado"]],
         body: tableData,
         theme: "striped",
@@ -370,7 +372,7 @@ export default function ConfiguracionPage() {
       doc.rect(0, pageH - 9, pageW, 9, "F");
       doc.setFontSize(6.5).setTextColor(120).setFont("helvetica", "normal");
       doc.text(
-        `LEBAREF | Reporte de Cuentas por Cobrar — Fecha: ${todayStr} | Documento Oficial de Control | Página 1 de 1`,
+        `LEBAREF | REPORTE DE CUENTAS POR COBRAR — FECHA: ${todayStr.toUpperCase()} | DOCUMENTO OFICIAL DE CONTROL | PÁGINA 1 DE 1`,
         pageW / 2,
         pageH - 3.5,
         { align: "center" }

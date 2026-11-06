@@ -28,6 +28,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { justifyHooks } from '@/lib/pdf-justify';
 import { LOGO_BASE64 } from '@/lib/logo-base64';
 
 type UserProfile = {
@@ -341,17 +342,18 @@ function VentasReportTab({ allQuotes, range, selectedClient }: { allQuotes: Quot
         doc.setFontSize(16);
         doc.setFont("helvetica", "bold");
         doc.setTextColor(30, 62, 98);
-        doc.text("Reporte de Ventas", 48, 16);
+        doc.text("REPORTE DE VENTAS", 48, 16);
 
         doc.setFontSize(9);
         doc.setFont("helvetica", "normal");
         doc.setTextColor(100);
-        doc.text(`Cliente: ${clientName}`, 48, 22);
-        doc.text(`Periodo: ${dateRangeStr}`, 48, 27);
+        doc.text(`CLIENTE: ${clientName.toUpperCase()}`, 48, 22);
+        doc.text(`PERIODO: ${dateRangeStr.toUpperCase()}`, 48, 27);
 
         // Stats
         autoTable(doc, {
             startY: 34,
+            ...justifyHooks,
             head: [['Métrica', 'Valor']],
             body: [
                 ['Ingresos Totales', `$${currentPeriodStats.totalIncome.toLocaleString('es-MX')}`],
@@ -376,6 +378,7 @@ function VentasReportTab({ allQuotes, range, selectedClient }: { allQuotes: Quot
         if (paidQuotesInRange.length > 0) {
              autoTable(doc, {
                 startY: (doc as any).lastAutoTable.finalY + 10,
+                ...justifyHooks,
                 head: [['ID Cotización', 'Cliente', 'Fecha', 'Total']],
                 body: paidQuotesInRange.map(q => [
                     q.quoteNumber,
@@ -386,7 +389,7 @@ function VentasReportTab({ allQuotes, range, selectedClient }: { allQuotes: Quot
                 headStyles: { fillColor: [41, 71, 121] },
             });
         } else {
-             doc.text("No hay cotizaciones pagadas para este periodo y cliente.", 14, (doc as any).lastAutoTable.finalY + 10);
+             doc.text("NO HAY COTIZACIONES PAGADAS PARA ESTE PERIODO Y CLIENTE.", 14, (doc as any).lastAutoTable.finalY + 10);
         }
 
         const clientFileNamePart = selectedClient ? `${selectedClient.replace(/ /g, '_')}_` : '';
@@ -488,16 +491,17 @@ function ComprasReportTab({ allPurchaseOrders, range, selectedSupplier }: { allP
         doc.setFontSize(16);
         doc.setFont("helvetica", "bold");
         doc.setTextColor(30, 62, 98);
-        doc.text("Reporte de Compras", 48, 16);
+        doc.text("REPORTE DE COMPRAS", 48, 16);
 
         doc.setFontSize(9);
         doc.setFont("helvetica", "normal");
         doc.setTextColor(100);
-        doc.text(`Proveedor: ${supplierName}`, 48, 22);
-        doc.text(`Periodo: ${dateRangeStr}`, 48, 27);
+        doc.text(`PROVEEDOR: ${supplierName.toUpperCase()}`, 48, 22);
+        doc.text(`PERIODO: ${dateRangeStr.toUpperCase()}`, 48, 27);
     
         autoTable(doc, {
             startY: 34,
+            ...justifyHooks,
             head: [['Métrica', 'Valor']],
             body: [
                 ['Gasto Total', `$${currentPeriodStats.totalSpending.toLocaleString('es-MX')}`],
@@ -520,6 +524,7 @@ function ComprasReportTab({ allPurchaseOrders, range, selectedSupplier }: { allP
         if (poInRange.length > 0) {
              autoTable(doc, {
                 startY: (doc as any).lastAutoTable.finalY + 10,
+                ...justifyHooks,
                 head: [['ID Orden', 'Proveedor', 'Fecha', 'Total', 'Estado']],
                 body: poInRange.map(po => [
                     po.purchaseOrderNumber,
@@ -531,7 +536,7 @@ function ComprasReportTab({ allPurchaseOrders, range, selectedSupplier }: { allP
                 headStyles: { fillColor: [41, 71, 121] },
             });
         } else {
-             doc.text("No hay órdenes de compra para este periodo y proveedor.", 14, (doc as any).lastAutoTable.finalY + 10);
+             doc.text("NO HAY ÓRDENES DE COMPRA PARA ESTE PERIODO Y PROVEEDOR.", 14, (doc as any).lastAutoTable.finalY + 10);
         }
     
         const supplierFileNamePart = selectedSupplier ? `${selectedSupplier.replace(/ /g, '_')}_` : '';

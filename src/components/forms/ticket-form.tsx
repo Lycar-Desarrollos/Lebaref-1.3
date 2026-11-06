@@ -145,8 +145,14 @@ export function TicketForm({ onTicketCreated, isAdminMode = false }: TicketFormP
     }
     setIsSubmitting(true);
     const finalPrice = data.price ? data.price * (data.quantity || 1) : undefined;
+    const up = (v?: string) => (v ? v.toLocaleUpperCase('es-MX') : v || '');
     const ticketPayload = {
       ...data,
+      equipmentType: up(data.equipmentType),
+      description: up(data.description),
+      clientName: up(data.clientName),
+      clientAddress: up(data.clientAddress),
+      clientRfc: up(data.clientRfc),
       price: finalPrice,
       userId: isAdminMode ? 'admin_created' : user!.uid,
       status: "Recibido",

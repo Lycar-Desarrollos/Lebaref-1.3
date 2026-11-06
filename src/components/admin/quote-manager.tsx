@@ -461,6 +461,7 @@ const downloadPDF = async (quote: Quote) => {
 
     autoTable(doc, {
         startY: 37,
+        ...justifyHooks,
         head: [['DATOS DEL CLIENTE', 'DATOS DE LA COTIZACIÓN', 'CONTACTO LEBAREF']],
         body: [[clientInfo, quoteInfo, companyInfo]],
         theme: 'grid',
@@ -512,14 +513,15 @@ const downloadPDF = async (quote: Quote) => {
                     ? item.subItems!.reduce((s, si) => s + (si.quantity || 0) * (si.price || 0), 0)
                     : (item.quantity || 0) * (item.price || 0);
 
-                // ── Fila principal de la partida ──────────────────────────
+                // ── Fila principal de la partida (color invertido: partida sombreada, sub-partida blanca) ──
+                const parentFill: [number, number, number] | undefined = hasSubItems ? [248, 250, 255] : undefined;
                 rows.push([
-                    { content: index + 1, styles: { halign: 'center', fontStyle: 'bold' } },
-                    { content: item.description, styles: { halign: 'justify', fontStyle: hasSubItems ? 'bold' : 'normal' } },
-                    { content: hasSubItems ? '' : (item.unidad || 'PZA'), styles: { halign: 'center' } },
-                    { content: hasSubItems ? '' : (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right' } },
-                    { content: hasSubItems ? '' : `$${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right' } },
-                    { content: `$${itemTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontStyle: 'bold' } },
+                    { content: index + 1, styles: { halign: 'center', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: item.description, styles: { halign: 'justify', fontStyle: hasSubItems ? 'bold' : 'normal', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: hasSubItems ? '' : (item.unidad || 'PZA'), styles: { halign: 'center', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: hasSubItems ? '' : (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: hasSubItems ? '' : `${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: `${itemTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } },
                 ]);
 
                 // ── Sub-partidas con numeracion jerarquica ────────────────
@@ -535,7 +537,7 @@ const downloadPDF = async (quote: Quote) => {
                                     halign: 'center',
                                     fontSize: 6.5,
                                     textColor: [80, 80, 80],
-                                    fillColor: [248, 250, 255],
+                                    fillColor: [255, 255, 255],
                                 }
                             },
                             {
@@ -544,7 +546,7 @@ const downloadPDF = async (quote: Quote) => {
                                     halign: 'justify',
                                     fontSize: 6.5,
                                     textColor: [60, 60, 60],
-                                    fillColor: [248, 250, 255],
+                                    fillColor: [255, 255, 255],
                                 }
                             },
                             {
@@ -553,7 +555,7 @@ const downloadPDF = async (quote: Quote) => {
                                     halign: 'center',
                                     fontSize: 6.5,
                                     textColor: [60, 60, 60],
-                                    fillColor: [248, 250, 255],
+                                    fillColor: [255, 255, 255],
                                 }
                             },
                             {
@@ -562,7 +564,7 @@ const downloadPDF = async (quote: Quote) => {
                                     halign: 'right',
                                     fontSize: 6.5,
                                     textColor: [60, 60, 60],
-                                    fillColor: [248, 250, 255],
+                                    fillColor: [255, 255, 255],
                                 }
                             },
                             {
@@ -571,7 +573,7 @@ const downloadPDF = async (quote: Quote) => {
                                     halign: 'right',
                                     fontSize: 6.5,
                                     textColor: [60, 60, 60],
-                                    fillColor: [248, 250, 255],
+                                    fillColor: [255, 255, 255],
                                 }
                             },
                             {
@@ -580,7 +582,7 @@ const downloadPDF = async (quote: Quote) => {
                                     halign: 'right',
                                     fontSize: 6.5,
                                     textColor: [60, 60, 60],
-                                    fillColor: [248, 250, 255],
+                                    fillColor: [255, 255, 255],
                                 }
                             },
                         ]);
@@ -720,8 +722,8 @@ const downloadPDF = async (quote: Quote) => {
     for (let i = 1; i <= totalPages; i++) {
         doc.setPage(i);
         doc.setFontSize(7).setTextColor(0);
-        doc.text("Gracias por su preferencia.", pageMargin, pageHeight - 15);
-        doc.text(`Página ${i} de ${totalPages}`, pageWidth - pageMargin, pageHeight - 15, { align: 'right' });
+        doc.text("GRACIAS POR SU PREFERENCIA.", pageMargin, pageHeight - 15);
+        doc.text(`PÁGINA ${i} DE ${totalPages}`, pageWidth - pageMargin, pageHeight - 15, { align: 'right' });
     }
     
     doc.save(`${quoteId}.pdf`);

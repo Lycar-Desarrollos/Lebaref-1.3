@@ -84,6 +84,16 @@
     /* Justificar todos los textos por defecto (las clases text-left/center/right siguen teniendo prioridad) */
     text-align: justify;
     text-justify: inter-word;
+
+  /* Protocolo: mostrar en MAYÚSCULAS lo que el usuario escriba en campos de texto y áreas de texto (excepto contraseñas) */
+  input:not([type="password"]):not([id="password"]):not([name="password"]):not([autocomplete*="password"]):not([type="email"]):not([name="email"]):not([id="email"]):not([type="number"]):not([type="date"]):not([type="file"]),
+  textarea {
+    text-transform: uppercase;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    text-transform: none;
+  }
     
   }
   /* Ocultar el ojito nativo del navegador (Chrome/Edge) en campos de contraseña */

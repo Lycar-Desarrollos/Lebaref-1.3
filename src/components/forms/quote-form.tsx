@@ -357,7 +357,33 @@ export function QuoteForm({
 
   const onSubmit = async (data: QuoteFormValues) => {
     setIsSubmitting(true);
-    await onSave({ ...data, subtotal, total });
+    const up = (v?: string) => (v ? v.toLocaleUpperCase('es-MX') : v || '');
+    const upperData: QuoteFormValues = {
+      ...data,
+      clientName: up(data.clientName),
+      clientAddress: up(data.clientAddress),
+      serviceAddress: up(data.serviceAddress),
+      responsable: up(data.responsable),
+      rfc: up(data.rfc),
+      tipoServicio: up(data.tipoServicio),
+      tipoTrabajo: up(data.tipoTrabajo),
+      equipoLugar: up(data.equipoLugar),
+      shortDescription: up(data.shortDescription),
+      observations: up(data.observations),
+      policies: up(data.policies),
+      paymentTerms: up(data.paymentTerms),
+      items: (data.items || []).map(item => ({
+        ...item,
+        description: up(item.description),
+        unidad: up(item.unidad || 'PZA'),
+        subItems: (item.subItems || []).map(sub => ({
+          ...sub,
+          description: up(sub.description),
+          unidad: up(sub.unidad || 'PZA'),
+        })),
+      })),
+    };
+    await onSave({ ...upperData, subtotal, total });
     setIsSubmitting(false);
     onOpenChange(false);
   };

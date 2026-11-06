@@ -318,6 +318,7 @@ const downloadPDF = (ot: WorkOrder) => {
 
   autoTable(doc, {
     startY: 37,
+    ...justifyHooks,
     head: [["DATOS DEL CLIENTE & SITIO", "DATOS DE LA ORDEN DE TRABAJO", "CONTACTO LEBAREF"]],
     body: [[clientInfo, otInfo, companyInfo]],
     theme: "grid",
@@ -331,17 +332,18 @@ const downloadPDF = (ot: WorkOrder) => {
 
   // Tabla de ítems y actividades — Estrictamente SIN precios (Mapeo seguro)
   const itemsList = ot.items || [];
-  const subRowStyle = { fontSize: 6.5, textColor: [70, 70, 70] as [number, number, number], fillColor: [248, 250, 255] as [number, number, number] };
+  const subRowStyle = { fontSize: 6.5, textColor: [70, 70, 70] as [number, number, number], fillColor: [255, 255, 255] as [number, number, number] };
   const tableBody: any[] = [];
   if (itemsList.length > 0) {
     itemsList.forEach((item, i) => {
       const subs = Array.isArray(item.subItems) ? item.subItems.filter((s) => s && s.description) : [];
       const hasSubs = subs.length > 0;
+      const parentFill: [number, number, number] | undefined = hasSubs ? [248, 250, 255] : undefined;
       tableBody.push([
-        { content: i + 1,                               styles: { halign: "center" as const, fontStyle: hasSubs ? "bold" as const : "normal" as const } },
-        { content: item.description || "—",             styles: { halign: "justify" as const, fontStyle: hasSubs ? "bold" as const : "normal" as const } },
-        { content: item.unidad || (item as any).unit || "PZA", styles: { halign: "center" as const } },
-        { content: (item.quantity || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 }), styles: { halign: "center" as const } },
+        { content: i + 1,                               styles: { halign: "center" as const, fontStyle: hasSubs ? "bold" as const : "normal" as const, ...(parentFill ? { fillColor: parentFill } : {}) } },
+        { content: item.description || "—",             styles: { halign: "justify" as const, fontStyle: hasSubs ? "bold" as const : "normal" as const, ...(parentFill ? { fillColor: parentFill } : {}) } },
+        { content: item.unidad || (item as any).unit || "PZA", styles: { halign: "center" as const, ...(parentFill ? { fillColor: parentFill } : {}) } },
+        { content: (item.quantity || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 }), styles: { halign: "center" as const, ...(parentFill ? { fillColor: parentFill } : {}) } },
       ]);
       // Sub-partidas con numeración jerárquica (1.1, 1.2, …) — sin precios
       subs.forEach((sub, sIdx) => {
@@ -378,7 +380,6 @@ const downloadPDF = (ot: WorkOrder) => {
     theme: "grid",
     headStyles: { fillColor: primaryColor, textColor: 255, fontStyle: "bold", fontSize: 7.5 },
     bodyStyles: { fontSize: 7, overflow: "linebreak", textColor: [30, 41, 59] },
-    alternateRowStyles: { fillColor: [248, 250, 252] },
     columnStyles: {
       0: { cellWidth: 14 },
       1: { cellWidth: "auto" },
@@ -424,16 +425,16 @@ const downloadPDF = (ot: WorkOrder) => {
   // Firma del Cliente (Izquierda)
   doc.line(28, signY, 92, signY);
   doc.setFontSize(8).setFont("helvetica", "bold").setTextColor(30, 41, 59);
-  doc.text("Firma de Conformidad del Cliente", 60, signY + 4, { align: "center" });
+  doc.text("FIRMA DE CONFORMIDAD DEL CLIENTE", 60, signY + 4, { align: "center" });
   doc.setFontSize(7).setFont("helvetica", "normal").setTextColor(100, 116, 139);
-  doc.text("Nombre, Firma y Fecha", 60, signY + 8, { align: "center" });
+  doc.text("NOMBRE, FIRMA Y FECHA", 60, signY + 8, { align: "center" });
 
   // Firma del Técnico (Derecha)
   doc.line(118, signY, 182, signY);
   doc.setFontSize(8).setFont("helvetica", "bold").setTextColor(30, 41, 59);
-  doc.text("Firma del Técnico Responsable", 150, signY + 4, { align: "center" });
+  doc.text("FIRMA DEL TÉCNICO RESPONSABLE", 150, signY + 4, { align: "center" });
   doc.setFontSize(7).setFont("helvetica", "normal").setTextColor(100, 116, 139);
-  doc.text("Técnico Especialista Lebaref", 150, signY + 8, { align: "center" });
+  doc.text("TÉCNICO ESPECIALISTA LEBAREF", 150, signY + 8, { align: "center" });
 
   // Footer en cada página
   const totalPages = (doc as any).internal.getNumberOfPages();

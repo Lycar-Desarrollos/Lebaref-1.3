@@ -79,6 +79,7 @@ import type { WorkOrder } from "@/components/admin/work-order-manager";
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { justifyHooks } from "@/lib/pdf-justify";
 import { LOGO_BASE64 } from "@/lib/logo-base64";
 import { 
   format, 
@@ -1195,14 +1196,14 @@ export default function CuentasPorCobrarPage() {
       doc.setFontSize(8);
       doc.setTextColor(100, 116, 139);
       doc.text("LEBAREF SERVICIO DE MANTENIMIENTO GENERAL", textLeft, 19);
-      doc.text(`Fecha de emisión: ${todayStr} | Moneda: MXN`, textLeft, 24);
+      doc.text(`FECHA DE EMISIÓN: ${todayStr.toUpperCase()} | MONEDA: MXN`, textLeft, 24);
 
       // Company Contact Info (Right aligned)
       doc.setFontSize(7);
       doc.setTextColor(90, 100, 110);
-      doc.text("Calle 33 No. 259 Num int 2 por 12 y 14 Col. Santa María Chuburna", pageW - 14, 11, { align: "right" });
-      doc.text("CP. 97138, Mérida, Yucatán | Tel: 990 101 0387", pageW - 14, 16, { align: "right" });
-      doc.text("corporativo@lebaref.com", pageW - 14, 21, { align: "right" });
+      doc.text("CALLE 33 NO. 259 NUM INT 2 POR 12 Y 14 COL. SANTA MARÍA CHUBURNA", pageW - 14, 11, { align: "right" });
+      doc.text("CP. 97138, MÉRIDA, YUCATÁN | TEL: 990 101 0387", pageW - 14, 16, { align: "right" });
+      doc.text("CORPORATIVO@LEBAREF.COM", pageW - 14, 21, { align: "right" });
 
       // Decorative separator line
       doc.setDrawColor(30, 62, 98);
@@ -1273,20 +1274,20 @@ export default function CuentasPorCobrarPage() {
       }
       const filterText = filterParts.length > 0 ? `Filtros aplicados: ${filterParts.join(" | ")}` : "Todos los registros de cartera sin filtros restrictivos";
       doc.setFont("helvetica", "italic").setFontSize(7).setTextColor(100, 116, 139);
-      doc.text(filterText, 14, startY);
+      doc.text(filterText.toUpperCase(), 14, startY);
       startY += 4;
     }
 
     // Optional comment
     if (comment.trim()) {
       doc.setFont("helvetica", "normal").setFontSize(7.5).setTextColor(51, 65, 85);
-      const lines = doc.splitTextToSize(`Nota: ${comment.trim()}`, pageW - 28);
+      const lines = doc.splitTextToSize(`NOTA: ${comment.trim().toUpperCase()}`, pageW - 28);
       // Justificado por párrafo: la última línea de cada párrafo queda alineada a la izquierda
       {
         const noteWidth = pageW - 28;
         const noteLineH = (doc.getFontSize() / doc.internal.scaleFactor) * doc.getLineHeightFactor();
         let noteY = startY;
-        `Nota: ${comment.trim()}`.split(/\r?\n/).forEach((paragraph) => {
+        `NOTA: ${comment.trim().toUpperCase()}`.split(/\r?\n/).forEach((paragraph) => {
           const pLines: string[] = doc.splitTextToSize(paragraph, noteWidth);
           if (pLines.length === 0 || (pLines.length === 1 && pLines[0] === "")) { noteY += noteLineH; return; }
           doc.text(pLines, 14, noteY, { align: "justify", maxWidth: noteWidth });
@@ -1317,6 +1318,7 @@ export default function CuentasPorCobrarPage() {
 
     autoTable(doc, {
       startY,
+      ...justifyHooks,
       margin: { top: 32, bottom: 14, left: 14, right: 14 },
       head: [["Folio", "OT", "Factura", "Cliente", "Servicio", "Total", "Abonado", "Pendiente", "Emisión", "Vencimiento", "Mora", "Estado"]],
       body: tableData,
@@ -1353,7 +1355,7 @@ export default function CuentasPorCobrarPage() {
       doc.rect(0, pageH - 9, pageW, 9, "F");
       doc.setFontSize(6.5).setTextColor(120).setFont("helvetica", "normal");
       doc.text(
-        `LEBAREF | Reporte Ejecutivo de Cuentas por Cobrar — Fecha: ${todayStr} | Documento Oficial de Control Interno | Página ${i} de ${totalPagesCount}`,
+        `LEBAREF | REPORTE EJECUTIVO DE CUENTAS POR COBRAR — FECHA: ${todayStr.toUpperCase()} | DOCUMENTO OFICIAL DE CONTROL INTERNO | PÁGINA ${i} DE ${totalPagesCount}`,
         pageW / 2,
         pageH - 3.5,
         { align: "center" }

@@ -115,9 +115,9 @@ const downloadServiceOrderPDF = async (ticket: Ticket) => {
     const drawHeader = () => {
         doc.addImage(LOGO_BASE64, 'PNG', pageMargin, 8, 26.6, 15);
         
-        doc.setFont("helvetica", "normal").setFontSize(10).text("Orden de Servicio", pageMargin, 15 + 5);
-        doc.setFont("helvetica", "bold").setFontSize(12).text(`Orden #${ticketId}`, pageWidth - pageMargin, 15, { align: 'right' });
-        doc.setFont("helvetica", "normal").setFontSize(10).text(`Fecha: ${ticket.createdAt?.toDate().toLocaleDateString('es-MX') || "N/A"}`, pageWidth - pageMargin, 15 + 5, { align: 'right' });
+        doc.setFont("helvetica", "normal").setFontSize(10).text("ORDEN DE SERVICIO", pageMargin, 15 + 5);
+        doc.setFont("helvetica", "bold").setFontSize(12).text(`ORDEN #${String(ticketId).toUpperCase()}`, pageWidth - pageMargin, 15, { align: 'right' });
+        doc.setFont("helvetica", "normal").setFontSize(10).text(`FECHA: ${ticket.createdAt?.toDate().toLocaleDateString('es-MX') || "N/A"}`, pageWidth - pageMargin, 15 + 5, { align: 'right' });
         doc.setDrawColor(221, 221, 221).line(pageMargin, 15 + 10, pageWidth - pageMargin, 15 + 10);
     };
 
@@ -125,6 +125,7 @@ const downloadServiceOrderPDF = async (ticket: Ticket) => {
     
     autoTable(doc, {
       startY: 35,
+      ...justifyHooks,
       body: [
         [{ content: 'CLIENTE', styles: { fontStyle: 'bold', fillColor: [240, 240, 240] } }, { content: 'DETALLES DEL SERVICIO', styles: { fontStyle: 'bold', fillColor: [240, 240, 240] } }],
         [{ content: `Nombre: ${ticket.clientName}\nDirección: ${ticket.clientAddress}\nTeléfono: ${ticket.clientPhone}`, styles: { cellWidth: 91 } }, { content: `Tipo: ${ticket.serviceType}\nEquipo: ${ticket.equipmentType}\nUrgencia: ${ticket.urgency.charAt(0).toUpperCase() + ticket.urgency.slice(1)}`, styles: { cellWidth: 91 } }]
@@ -148,6 +149,7 @@ const downloadServiceOrderPDF = async (ticket: Ticket) => {
 
      autoTable(doc, {
         startY: (doc as any).lastAutoTable.finalY + 5,
+        ...justifyHooks,
         body: [
             [{ content: 'Notas del Técnico:', styles: { fontStyle: 'bold' }}],
             [{ content: `\n\n\n\n`, styles: { minCellHeight: 30 } }]
@@ -160,16 +162,16 @@ const downloadServiceOrderPDF = async (ticket: Ticket) => {
     const totalPages = (doc as any).internal.getNumberOfPages();
     for (let i = 1; i <= totalPages; i++) {
         doc.setPage(i);
-        doc.setFontSize(8).setTextColor(150).text(`Página ${i} de ${totalPages}`, pageWidth - pageMargin, pageHeight - 10, { align: 'right' });
+        doc.setFontSize(8).setTextColor(150).text(`PÁGINA ${i} DE ${totalPages}`, pageWidth - pageMargin, pageHeight - 10, { align: 'right' });
     }
 
     doc.setPage(totalPages);
     const signatureY = pageHeight - 40;
     doc.setDrawColor(150, 150, 150);
     doc.line(20, signatureY, 80, signatureY);
-    doc.setFontSize(10).setTextColor(100).text("Firma del Cliente", 50, signatureY + 5, { align: 'center' });
+    doc.setFontSize(10).setTextColor(100).text("FIRMA DEL CLIENTE", 50, signatureY + 5, { align: 'center' });
     doc.line(116, signatureY, 176, signatureY);
-    doc.text("Firma del Técnico", 146, signatureY + 5, { align: 'center' });
+    doc.text("FIRMA DEL TÉCNICO", 146, signatureY + 5, { align: 'center' });
 
     doc.save(`${ticketId}.pdf`);
 }

@@ -1,12 +1,12 @@
 /**
  * Importación / exportación de partidas de cotización en Excel, con soporte de
- * sub-partidas.
+ * sub-partidas y protocolo todo en MAYÚSCULAS.
  *
  * Formato (hoja 1):
- *   No. | Descripción | Unidad | Cantidad | Precio Unitario | Importe
- *   1   | Partida simple            | PZA | 2 | 100 | 200
- *   2   | Partida con sub-partidas  |     |   |     | 700
- *   2.1 | Sub-partida A             | KG  | 2 | 350 | 700
+ *   NO. | DESCRIPCIÓN | UNIDAD | CANTIDAD | PRECIO UNITARIO | IMPORTE
+ *   1   | PARTIDA SIMPLE            | PZA | 2 | 100 | 200
+ *   2   | PARTIDA CON SUB-PARTIDAS  |     |   |     | 700
+ *   2.1 | SUB-PARTIDA A             | KG  | 2 | 350 | 700
  *
  * - Las filas cuyo "No." tiene la forma `N.M` (1.1, 2.3, …) se agregan como
  *   sub-partidas de la última partida principal.
@@ -16,9 +16,11 @@
  */
 import type { QuoteItem, QuoteSubItem } from "@/components/admin/quote-manager";
 
-export const EXCEL_HEADERS = ["No.", "Descripción", "Unidad", "Cantidad", "Precio Unitario", "Importe"];
+export const EXCEL_HEADERS = ["NO.", "DESCRIPCIÓN", "UNIDAD", "CANTIDAD", "PRECIO UNITARIO", "IMPORTE"];
 
 type Cell = string | number | boolean | null | undefined;
+
+const toUpper = (v: unknown): string => String(v ?? "").toLocaleUpperCase("es-MX");
 
 const normalize = (v: Cell) =>
   String(v ?? "")
@@ -52,12 +54,12 @@ export function buildQuoteItemsRows(items: QuoteItem[]): Cell[][] {
     const num = String(index + 1);
     const subs = item.subItems || [];
     if (subs.length > 0) {
-      rows.push([num, item.description || "", "", "", "", roundMoney(itemTotal(item))]);
+      rows.push([num, toUpper(item.description || ""), "", "", "", roundMoney(itemTotal(item))]);
       subs.forEach((sub, sIdx) => {
         rows.push([
           `${num}.${sIdx + 1}`,
-          sub.description || "",
-          sub.unidad || "PZA",
+          toUpper(sub.description || ""),
+          toUpper(sub.unidad || "PZA"),
           sub.quantity || 0,
           sub.price || 0,
           roundMoney((sub.quantity || 0) * (sub.price || 0)),
@@ -66,8 +68,8 @@ export function buildQuoteItemsRows(items: QuoteItem[]): Cell[][] {
     } else {
       rows.push([
         num,
-        item.description || "",
-        item.unidad || "PZA",
+        toUpper(item.description || ""),
+        toUpper(item.unidad || "PZA"),
         item.quantity || 0,
         item.price || 0,
         roundMoney(itemTotal(item)),
@@ -84,11 +86,11 @@ export function computeItemsSubtotal(items: QuoteItem[]): number {
 /** Plantilla de ejemplo para importar. */
 export function buildTemplateRows(): Cell[][] {
   return [
-    ["No.", "Descripción", "Unidad", "Cantidad", "Precio Unitario"],
-    ["1", "Ejemplo: Mantenimiento de Aire Acondicionado Split", "Servicio", 1, 1500],
-    ["2", "Ejemplo: Instalación de equipo (partida con sub-partidas)", "", "", ""],
-    ["2.1", "Ejemplo: Refrigerante R-410A", "KG", 2, 350],
-    ["2.2", "Ejemplo: Filtro de aire", "PZA", 4, 120],
+    ["NO.", "DESCRIPCIÓN", "UNIDAD", "CANTIDAD", "PRECIO UNITARIO"],
+    ["1", "EJEMPLO: MANTENIMIENTO DE AIRE ACONDICIONADO SPLIT", "SERVICIO", 1, 1500],
+    ["2", "EJEMPLO: INSTALACIÓN DE EQUIPO (PARTIDA CON SUB-PARTIDAS)", "", "", ""],
+    ["2.1", "EJEMPLO: REFRIGERANTE R-410A", "KG", 2, 350],
+    ["2.2", "EJEMPLO: FILTRO DE AIRE", "PZA", 4, 120],
   ];
 }
 
@@ -135,13 +137,13 @@ export function parseQuoteItemsRows(rows: Cell[][]): ImportResult {
 
   rows.slice(dataStart).forEach((row) => {
     row = row || [];
-    const description = String(get(row, col.desc) ?? "").trim();
+    const description = toUpper(String(get(row, col.desc) ?? "").trim());
     if (!description) {
       // Filas vacías o de totales (Subtotal / IVA / Total) se ignoran.
       if (row.some((c) => String(c ?? "").trim() !== "")) skippedRows++;
       return;
     }
-    const unidadRaw = String(get(row, col.unidad) ?? "").trim();
+    const unidadRaw = toUpper(String(get(row, col.unidad) ?? "").trim());
     const qty = parseExcelNumber(get(row, col.qty));
     const price = parseExcelNumber(get(row, col.price));
 

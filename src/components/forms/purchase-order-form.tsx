@@ -199,7 +199,20 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
 
   const onSubmit = async (data: POFormValues) => {
     setIsSubmitting(true);
-    await onSave({ ...data, subtotal, total });
+    const up = (v?: string) => (v ? v.toLocaleUpperCase('es-MX') : v || '');
+    const upperData: POFormValues = {
+      ...data,
+      supplierName: up(data.supplierName),
+      supplierDetails: up(data.supplierDetails),
+      billToDetails: up(data.billToDetails),
+      observations: up(data.observations),
+      items: (data.items || []).map(item => ({
+        ...item,
+        description: up(item.description),
+        unit: up(item.unit || 'PZA'),
+      })),
+    };
+    await onSave({ ...upperData, subtotal, total });
     setIsSubmitting(false);
     onOpenChange(false);
   };

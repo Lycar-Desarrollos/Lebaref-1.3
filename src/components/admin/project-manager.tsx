@@ -181,6 +181,7 @@ const downloadQuotePDF = async (quote: Quote) => {
 
     autoTable(doc, {
         startY: 37,
+        ...justifyHooks,
         head: [['DATOS DEL CLIENTE', 'DATOS DE LA COTIZACIÓN', 'CONTACTO LEBAREF']],
         body: [[clientInfo, quoteInfo, companyInfo]],
         theme: 'grid',
@@ -224,14 +225,38 @@ const downloadQuotePDF = async (quote: Quote) => {
             { content: 'PRECIO POR UNIDAD', styles: { halign: 'center' } },
             { content: 'TOTAL', styles: { halign: 'center' } }
         ]],
-        body: quote.items.map((item, index) => [
-            { content: index + 1, styles: { halign: 'center' } },
-            { content: item.description, styles: { halign: 'justify' } },
-            { content: item.unidad || 'PZA', styles: { halign: 'center' } },
-            { content: (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right' } },
-            { content: `$${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right' } },
-            { content: `$${((item.quantity || 0) * (item.price || 0)).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right' } }
-        ]),
+        body: (() => {
+            const rows: any[] = [];
+            (quote.items || []).forEach((item: any, index: number) => {
+                const hasSubItems = item.subItems && item.subItems.length > 0;
+                const itemTotal = hasSubItems
+                    ? item.subItems.reduce((s: number, si: any) => s + (si.quantity || 0) * (si.price || 0), 0)
+                    : (item.quantity || 0) * (item.price || 0);
+                const parentFill: [number, number, number] | undefined = hasSubItems ? [248, 250, 255] : undefined;
+                rows.push([
+                    { content: index + 1, styles: { halign: 'center', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: item.description, styles: { halign: 'justify', fontStyle: hasSubItems ? 'bold' : 'normal', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: hasSubItems ? '' : (item.unidad || 'PZA'), styles: { halign: 'center', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: hasSubItems ? '' : (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: hasSubItems ? '' : `${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: `${itemTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                ]);
+                if (hasSubItems) {
+                    item.subItems.forEach((sub: any, sIdx: number) => {
+                        const subTotal = (sub.quantity || 0) * (sub.price || 0);
+                        rows.push([
+                            { content: `${index + 1}.${sIdx + 1}`, styles: { halign: 'center', fontSize: 6.5, textColor: [80, 80, 80], fillColor: [255, 255, 255] } },
+                            { content: `  ${sub.description}`, styles: { halign: 'justify', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
+                            { content: sub.unidad || 'PZA', styles: { halign: 'center', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
+                            { content: (sub.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
+                            { content: `${(sub.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
+                            { content: `${subTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
+                        ]);
+                    });
+                }
+            });
+            return rows;
+        })(),
         theme: 'grid',
         headStyles: { fillColor: [41, 71, 121], textColor: 255, fontStyle: 'bold', fontSize: 7, halign: 'center' },
         bodyStyles: { fontSize: 7, overflow: 'linebreak', textColor: [0,0,0] },
@@ -255,7 +280,7 @@ const downloadQuotePDF = async (quote: Quote) => {
         finalY = topMargin;
     }
 
-    const subtotal = quote.subtotal ?? quote.items.reduce((sum, item) => sum + (item.quantity || 0) * (item.price || 0), 0);
+    const subtotal = quote.subtotal ?? quote.items.reduce((sum, item: any) => sum + (item.subItems && item.subItems.length > 0 ? item.subItems.reduce((s: number, si: any) => s + (si.quantity || 0) * (si.price || 0), 0) : (item.quantity || 0) * (item.price || 0)), 0);
     const ivaPercentage = quote.iva ?? 16;
     const ivaAmount = subtotal * (ivaPercentage / 100);
     const total = quote.total ?? subtotal + ivaAmount;
@@ -357,8 +382,8 @@ const downloadQuotePDF = async (quote: Quote) => {
     for (let i = 1; i <= totalPages; i++) {
         doc.setPage(i);
         doc.setFontSize(7).setTextColor(0);
-        doc.text("Gracias por su preferencia.", pageMargin, pageHeight - 15);
-        doc.text(`Página ${i} de ${totalPages}`, pageWidth - pageMargin, pageHeight - 15, { align: 'right' });
+        doc.text("GRACIAS POR SU PREFERENCIA.", pageMargin, pageHeight - 15);
+        doc.text(`PÁGINA ${i} DE ${totalPages}`, pageWidth - pageMargin, pageHeight - 15, { align: 'right' });
     }
     
     doc.save(`${quoteId}.pdf`);
