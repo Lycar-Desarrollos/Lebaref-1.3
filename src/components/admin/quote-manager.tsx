@@ -819,7 +819,8 @@ export function QuoteManager() {
 
   // Load all users to get Job Title (Puesto) and Department
   useEffect(() => {
-    if (!user) return;
+    // La coleccion users solo es legible para admin (reglas): para otros usuarios nunca devolvia datos y solo generaba una lectura rechazada.
+    if (!user || userProfile?.role !== 'admin') return;
     const unsub = onSnapshot(collection(db, "users"), (snapshot) => {
       const uList = snapshot.docs.map(d => ({ uid: d.id, ...d.data() }));
       setUsersList(uList);
@@ -827,7 +828,7 @@ export function QuoteManager() {
       // Non-blocking fallback
     });
     return () => unsub();
-  }, [user]);
+  }, [user, userProfile?.role]);
 
   const usersMap = useMemo(() => {
     const map = new Map<string, { displayName?: string; jobTitle?: string; department?: string }>();

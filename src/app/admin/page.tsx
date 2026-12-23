@@ -445,7 +445,7 @@ export default function AdminDashboardPage() {
 
       dataListenersUnsubs.push(onSnapshot(projectsQuery, (snapshot) => {
           const projectsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Project));
-          setInProgressProjects(projectsData);
+          setInProgressProjects(is_admin ? projectsData : projectsData.filter(p => p.userId === user.uid));
           setIsLoading(false);
       }, (error) => {
           console.warn("Firestore: no se pudieron leer los proyectos (permisos o indice faltante).", error?.code);

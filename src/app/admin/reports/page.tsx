@@ -88,31 +88,48 @@ export default function ReportsPage() {
     }, [user, authLoading, router]);
 
     useEffect(() => {
-        if (!userProfile) return;
+        if (!user || !userProfile) return;
+        const is_admin = userProfile.role === 'admin';
+        if (!is_admin && !userProfile.permissions?.reports) return;
+
         setIsLoading(true);
 
         const unsubs: (()=>void)[] = [];
 
-        unsubs.push(onSnapshot(collection(db, 'quotes'), (snapshot) => {
-            setQuotes(snapshot.docs.map(d => ({id: d.id, ...d.data()} as Quote)));
-        }, (err) => errorEmitter.emit('permission-error', new FirestorePermissionError({path: 'quotes', operation: 'list'}))));
-        
-        unsubs.push(onSnapshot(collection(db, 'purchase_orders'), (snapshot) => {
-            setPurchaseOrders(snapshot.docs.map(d => ({id: d.id, ...d.data()} as PurchaseOrder)));
-        }, (err) => errorEmitter.emit('permission-error', new FirestorePermissionError({path: 'purchase_orders', operation: 'list'}))));
+        // Solo el admin consulta toda la empresa; los demas usuarios unicamente sus propios registros.
+        const quotesQuery = is_admin
+            ? query(collection(db, 'quotes'))
+            : query(collection(db, 'quotes'), where('userId', '==', user.uid));
 
-        unsubs.push(onSnapshot(collection(db, 'suppliers'), (snapshot) => {
-            setSuppliers(snapshot.docs.map(d => ({id: d.id, ...d.data()} as Supplier)));
-        }, (err) => errorEmitter.emit('permission-error', new FirestorePermissionError({path: 'suppliers', operation: 'list'}))));
+        const poQuery = is_admin
+            ? query(collection(db, 'purchase_orders'))
+            : query(collection(db, 'purchase_orders'), where('userId', '==', user.uid));
+
+        unsubs.push(onSnapshot(quotesQuery, (snapshot) => {
+            setQuotes(snapshot.docs.map(d => ({id: d.id, ...d.data()} as Quote)));
+        }, () => errorEmitter.emit('permission-error', new FirestorePermissionError({path: 'quotes', operation: 'list'}))));
         
-        unsubs.push(onSnapshot(collection(db, 'clients'), (snapshot) => {
-            setClients(snapshot.docs.map(d => ({id: d.id, ...d.data()} as Client)));
-        }, () => { /* Lista de clientes opcional (solo para el filtro): sin permiso se usan los clientes de las cotizaciones. */ }));
+        unsubs.push(onSnapshot(poQuery, (snapshot) => {
+            setPurchaseOrders(snapshot.docs.map(d => ({id: d.id, ...d.data()} as PurchaseOrder)));
+        }, () => errorEmitter.emit('permission-error', new FirestorePermissionError({path: 'purchase_orders', operation: 'list'}))));
+
+        if (is_admin) {
+            unsubs.push(onSnapshot(collection(db, 'suppliers'), (snapshot) => {
+                setSuppliers(snapshot.docs.map(d => ({id: d.id, ...d.data()} as Supplier)));
+            }, () => errorEmitter.emit('permission-error', new FirestorePermissionError({path: 'suppliers', operation: 'list'}))));
+
+            unsubs.push(onSnapshot(collection(db, 'clients'), (snapshot) => {
+                setClients(snapshot.docs.map(d => ({id: d.id, ...d.data()} as Client)));
+            }, () => { /* Lista de clientes opcional (solo para el filtro): sin permiso se usan los clientes de las cotizaciones. */ }));
+        } else {
+            setSuppliers([]);
+            setClients([]);
+        }
 
         setIsLoading(false);
         return () => unsubs.forEach(unsub => unsub());
 
-    }, [userProfile]);
+    }, [user, userProfile]);
 
     const handleClearFilters = () => {
         setDate({ from: startOfMonth(new Date()), to: endOfMonth(new Date()) });
@@ -120,10 +137,14 @@ export default function ReportsPage() {
         setSelectedSupplier(null);
     }
 
-    // Opciones del filtro de clientes: catalogo de clientes o, si no hay acceso, los nombres que aparecen en las cotizaciones.
-    const clientOptions: Client[] = clients.length > 0
+    // Opciones de filtros: el admin usa el catalogo; otros usuarios solo los clientes/proveedores de sus propios registros.
+    const clientOptions: Client[] = userProfile?.role === 'admin' && clients.length > 0
         ? clients
         : Array.from(new Set(quotes.map(q => q.clientName).filter(Boolean))).sort().map(name => ({ id: name, name } as Client));
+
+    const supplierOptions: Supplier[] = userProfile?.role === 'admin' && suppliers.length > 0
+        ? suppliers
+        : Array.from(new Set(purchaseOrders.map(po => po.supplierName).filter(Boolean))).sort().map(name => ({ id: name, name } as Supplier));
 
     if (isLoading || authLoading) {
         return <div className="flex h-full w-full items-center justify-center"><Loader2 className="h-8 w-8 animate-spin" /></div>;
@@ -222,7 +243,7 @@ export default function ReportsPage() {
                                                 <Check className={cn("mr-2 h-4 w-4", !selectedSupplier ? "opacity-100" : "opacity-0")} />
                                                 Todos los proveedores
                                             </CommandItem>
-                                            {suppliers.map((supplier) => (
+                                            {supplierOptions.map((supplier) => (
                                                 <CommandItem
                                                     key={supplier.id}
                                                     value={supplier.name}
