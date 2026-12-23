@@ -448,8 +448,8 @@ export default function AdminDashboardPage() {
           setInProgressProjects(projectsData);
           setIsLoading(false);
       }, (error) => {
-          console.error("Firestore error fetching projects. This might be due to a missing composite index.", error);
-          errorEmitter.emit('permission-error', new FirestorePermissionError({ path: 'projects', operation: 'list' }));
+          console.warn("Firestore: no se pudieron leer los proyectos (permisos o indice faltante).", error?.code);
+          // Dato opcional del panel: sin permiso no se muestra, pero tampoco se alerta al usuario.
           setIsLoading(false);
       }));
 
@@ -472,19 +472,19 @@ export default function AdminDashboardPage() {
         const fullQuotesData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data()} as Quote));
         setQuotes(fullQuotesData);
       }, () => {
-          errorEmitter.emit('permission-error', new FirestorePermissionError({ path: "quotes", operation: 'list' }));
+          // Estadistica opcional del panel: sin permiso se omite en silencio.
       }));
 
       dataListenersUnsubs.push(onSnapshot(projectsStatsQuery, (snapshot) => {
           setStats(prev => ({ ...prev, projects: snapshot.size }));
       }, () => {
-          errorEmitter.emit('permission-error', new FirestorePermissionError({ path: "projects", operation: 'list' }));
+          // Estadistica opcional del panel: sin permiso se omite en silencio.
       }));
       
       dataListenersUnsubs.push(onSnapshot(purchaseOrdersStatsQuery, (snapshot) => {
           setStats(prev => ({ ...prev, purchaseOrders: snapshot.size }));
       }, () => {
-          errorEmitter.emit('permission-error', new FirestorePermissionError({ path: "purchase_orders", operation: 'list' }));
+          // Estadistica opcional del panel: sin permiso se omite en silencio.
       }));
 
     }, (error) => {

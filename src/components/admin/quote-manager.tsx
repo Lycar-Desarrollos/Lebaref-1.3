@@ -63,6 +63,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { errorEmitter } from "@/lib/error-emitter";
 import { FirestorePermissionError } from "@/lib/errors";
 import * as XLSX from "xlsx";
+import { downloadQuotesReportExcel } from "@/lib/quotes-report-excel";
 import { DateRange } from "react-day-picker";
 import {
   Popover,
@@ -1613,9 +1614,14 @@ export function QuoteManager() {
                 </TooltipProvider>
             )}
         </div>
-        <Button onClick={() => { setSelectedQuote(null); setIsFormOpen(true); }}>
-          <PlusCircle className="mr-2 h-4 w-4" /> Crear Cotización
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => downloadQuotesReportExcel(quotes, role === 'admin')} disabled={quotes.length === 0}>
+            <Download className="mr-2 h-4 w-4" /> {role === 'admin' ? 'Descargar todas las cotizaciones' : 'Descargar mis cotizaciones'}
+          </Button>
+          <Button onClick={() => { setSelectedQuote(null); setIsFormOpen(true); }}>
+            <PlusCircle className="mr-2 h-4 w-4" /> Crear Cotización
+          </Button>
+        </div>
       </div>
       <div className="rounded-md border">
         <Table>

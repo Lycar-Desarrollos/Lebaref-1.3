@@ -30,6 +30,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { justifyHooks } from '@/lib/pdf-justify';
 import { LOGO_BASE64 } from '@/lib/logo-base64';
+import { downloadQuotesReportExcel } from '@/lib/quotes-report-excel';
 
 type UserProfile = {
   role: 'admin' | 'employee';
@@ -106,7 +107,7 @@ export default function ReportsPage() {
         
         unsubs.push(onSnapshot(collection(db, 'clients'), (snapshot) => {
             setClients(snapshot.docs.map(d => ({id: d.id, ...d.data()} as Client)));
-        }, (err) => errorEmitter.emit('permission-error', new FirestorePermissionError({path: 'clients', operation: 'list'}))));
+        }, () => { /* Lista de clientes opcional (solo para el filtro): sin permiso se usan los clientes de las cotizaciones. */ }));
 
         setIsLoading(false);
         return () => unsubs.forEach(unsub => unsub());
@@ -118,6 +119,11 @@ export default function ReportsPage() {
         setSelectedClient(null);
         setSelectedSupplier(null);
     }
+
+    // Opciones del filtro de clientes: catalogo de clientes o, si no hay acceso, los nombres que aparecen en las cotizaciones.
+    const clientOptions: Client[] = clients.length > 0
+        ? clients
+        : Array.from(new Set(quotes.map(q => q.clientName).filter(Boolean))).sort().map(name => ({ id: name, name } as Client));
 
     if (isLoading || authLoading) {
         return <div className="flex h-full w-full items-center justify-center"><Loader2 className="h-8 w-8 animate-spin" /></div>;
@@ -179,7 +185,7 @@ export default function ReportsPage() {
                                                 <Check className={cn("mr-2 h-4 w-4", !selectedClient ? "opacity-100" : "opacity-0")} />
                                                 Todos los clientes
                                             </CommandItem>
-                                            {clients.map((client) => (
+                                            {clientOptions.map((client) => (
                                                 <CommandItem
                                                     key={client.id}
                                                     value={client.name}
@@ -432,31 +438,7 @@ function CotizacionesReportTab({ allQuotes, isAdmin, currentUserId }: { allQuote
         [allQuotes, isAdmin, currentUserId]
     );
 
-    const handleDownloadAllQuotes = () => {
-        const sorted = [...visibleQuotes].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-        const fmtDate = (d?: string) => d ? new Date(d.replace(/-/g, '\/')).toLocaleDateString('es-MX', { timeZone: 'UTC' }) : '';
-
-        const dataToExport = sorted.map(q => ({
-            'ID Cotización': q.quoteNumber,
-            'Cliente': q.clientName,
-            'Responsable': q.responsable || '',
-            'Fecha': fmtDate(q.date),
-            'Vigencia': fmtDate(q.expirationDate),
-            'Estado': q.status,
-            'Subtotal': q.subtotal ?? 0,
-            'IVA': q.iva ?? 0,
-            'Total': q.total ?? 0,
-            'Pagado': q.paidAmount ?? 0,
-            'Factura': q.invoiceNumber || '',
-            'Descripción': q.shortDescription || '',
-        }));
-
-        const worksheet = XLSX.utils.json_to_sheet(dataToExport);
-        const workbook = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(workbook, worksheet, isAdmin ? "Todas las Cotizaciones" : "Mis Cotizaciones");
-        const prefix = isAdmin ? 'Todas_las_Cotizaciones' : 'Mis_Cotizaciones';
-        XLSX.writeFile(workbook, `${prefix}_${format(new Date(), "yyyy-MM-dd")}.xlsx`);
-    };
+    const handleDownloadAllQuotes = () => downloadQuotesReportExcel(visibleQuotes, isAdmin);
 
     return (
         <div className="grid gap-6">
