@@ -1615,8 +1615,8 @@ export function QuoteManager() {
             )}
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={() => downloadQuotesReportExcel(quotes, role === 'admin')} disabled={quotes.length === 0}>
-            <Download className="mr-2 h-4 w-4" /> {role === 'admin' ? 'Descargar todas las cotizaciones' : 'Descargar mis cotizaciones'}
+          <Button variant="outline" onClick={() => downloadQuotesReportExcel(quotes, role === 'admin', date)} disabled={quotes.length === 0}>
+            <Download className="mr-2 h-4 w-4" /> {role === 'admin' ? 'Descargar todas las cotizaciones' : 'Descargar mis cotizaciones'}{date?.from ? ' (rango seleccionado)' : ''}
           </Button>
           <Button onClick={() => { setSelectedQuote(null); setIsFormOpen(true); }}>
             <PlusCircle className="mr-2 h-4 w-4" /> Crear Cotización

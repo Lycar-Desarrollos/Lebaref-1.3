@@ -30,7 +30,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { justifyHooks } from '@/lib/pdf-justify';
 import { LOGO_BASE64 } from '@/lib/logo-base64';
-import { downloadQuotesReportExcel } from '@/lib/quotes-report-excel';
+import { downloadQuotesReportExcel, filterQuotesByRange } from '@/lib/quotes-report-excel';
 
 type UserProfile = {
   role: 'admin' | 'employee';
@@ -438,24 +438,47 @@ function CotizacionesReportTab({ allQuotes, isAdmin, currentUserId }: { allQuote
         [allQuotes, isAdmin, currentUserId]
     );
 
-    const handleDownloadAllQuotes = () => downloadQuotesReportExcel(visibleQuotes, isAdmin);
+    const [quotesRange, setQuotesRange] = useState<DateRange | undefined>(undefined);
+    const quotesInRange = useMemo(() => filterQuotesByRange(visibleQuotes, quotesRange), [visibleQuotes, quotesRange]);
+
+    const handleDownloadAllQuotes = () => downloadQuotesReportExcel(visibleQuotes, isAdmin, quotesRange);
 
     return (
         <div className="grid gap-6">
             <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-6">
                 <StatCard
                     title={isAdmin ? "Total de Cotizaciones" : "Mis Cotizaciones"}
-                    value={`${visibleQuotes.length}`}
+                    value={`${quotesInRange.length}`}
                     icon={<FileText className="h-4 w-4 text-muted-foreground" />}
                 />
             </div>
             <p className="text-sm text-muted-foreground">
                 {isAdmin
-                    ? "Incluye todas las cotizaciones del sistema, de cualquier fecha y estado."
-                    : "Incluye únicamente las cotizaciones creadas por ti, de cualquier fecha y estado."}
+                    ? "Incluye todas las cotizaciones del sistema, de cualquier estado. Sin rango de fechas se descargan todas."
+                    : "Incluye únicamente las cotizaciones creadas por ti, de cualquier estado. Sin rango de fechas se descargan todas."}
             </p>
-            <div className="flex justify-end mt-4 gap-2">
-                <Button onClick={handleDownloadAllQuotes} disabled={visibleQuotes.length === 0}>
+            <div className="flex flex-wrap items-center justify-end mt-4 gap-2">
+                <Popover>
+                    <PopoverTrigger asChild>
+                        <Button variant="outline" className={cn("w-[300px] justify-start text-left font-normal", !quotesRange?.from && "text-muted-foreground")}>
+                            <CalendarIcon className="mr-2 h-4 w-4" />
+                            {quotesRange?.from ? (
+                                quotesRange.to ? (
+                                    <>{format(quotesRange.from, "d 'de' LLL, y", { locale: es })} - {format(quotesRange.to, "d 'de' LLL, y", { locale: es })}</>
+                                ) : format(quotesRange.from, "d 'de' LLL, y", { locale: es })
+                            ) : <span>Rango de fechas (opcional)</span>}
+                        </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-auto p-0" align="end">
+                        <Calendar initialFocus mode="range" defaultMonth={quotesRange?.from} selected={quotesRange} onSelect={setQuotesRange} numberOfMonths={1} locale={es} />
+                    </PopoverContent>
+                </Popover>
+                {quotesRange?.from && (
+                    <Button variant="ghost" size="icon" onClick={() => setQuotesRange(undefined)}>
+                        <Eraser className="h-4 w-4" />
+                    </Button>
+                )}
+                <Button onClick={handleDownloadAllQuotes} disabled={quotesInRange.length === 0}>
                     <Download className="mr-2 h-4 w-4" />
                     {isAdmin ? 'Descargar todas las cotizaciones' : 'Descargar mis cotizaciones'}
                 </Button>
