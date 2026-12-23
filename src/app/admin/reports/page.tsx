@@ -131,7 +131,7 @@ export default function ReportsPage() {
                     <h1 className="text-2xl font-bold">Reportes</h1>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                    <Popover>
+                    {activeTab !== 'quotes' && (<Popover>
                         <PopoverTrigger asChild>
                             <Button
                                 id="date"
@@ -160,7 +160,7 @@ export default function ReportsPage() {
                                 locale={es}
                             />
                         </PopoverContent>
-                    </Popover>
+                    </Popover>)}
                     {activeTab === 'sales' && (
                          <Popover open={isClientPopoverOpen} onOpenChange={setIsClientPopoverOpen}>
                             <PopoverTrigger asChild>
@@ -254,12 +254,16 @@ export default function ReportsPage() {
                 <TabsList>
                     <TabsTrigger value="sales">Ventas</TabsTrigger>
                     <TabsTrigger value="purchases">Compras</TabsTrigger>
+                    <TabsTrigger value="quotes">Cotizaciones</TabsTrigger>
                 </TabsList>
                 <TabsContent value="sales" className="mt-4">
                     <VentasReportTab allQuotes={quotes} range={date} selectedClient={selectedClient} />
                 </TabsContent>
                 <TabsContent value="purchases" className="mt-4">
                     <ComprasReportTab allPurchaseOrders={purchaseOrders} allSuppliers={suppliers} range={date} selectedSupplier={selectedSupplier} />
+                </TabsContent>
+                <TabsContent value="quotes" className="mt-4">
+                    <CotizacionesReportTab allQuotes={quotes} isAdmin={userProfile?.role === 'admin'} currentUserId={user?.uid} />
                 </TabsContent>
             </Tabs>
         </div>
@@ -421,6 +425,62 @@ function VentasReportTab({ allQuotes, range, selectedClient }: { allQuotes: Quot
     );
 }
 
+// Reporte general de cotizaciones: el admin descarga TODAS; el resto solo las suyas (userId === uid).
+function CotizacionesReportTab({ allQuotes, isAdmin, currentUserId }: { allQuotes: Quote[], isAdmin: boolean, currentUserId?: string }) {
+    const visibleQuotes = useMemo(
+        () => isAdmin ? allQuotes : allQuotes.filter(q => !!currentUserId && q.userId === currentUserId),
+        [allQuotes, isAdmin, currentUserId]
+    );
+
+    const handleDownloadAllQuotes = () => {
+        const sorted = [...visibleQuotes].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+        const fmtDate = (d?: string) => d ? new Date(d.replace(/-/g, '\/')).toLocaleDateString('es-MX', { timeZone: 'UTC' }) : '';
+
+        const dataToExport = sorted.map(q => ({
+            'ID Cotización': q.quoteNumber,
+            'Cliente': q.clientName,
+            'Responsable': q.responsable || '',
+            'Fecha': fmtDate(q.date),
+            'Vigencia': fmtDate(q.expirationDate),
+            'Estado': q.status,
+            'Subtotal': q.subtotal ?? 0,
+            'IVA': q.iva ?? 0,
+            'Total': q.total ?? 0,
+            'Pagado': q.paidAmount ?? 0,
+            'Factura': q.invoiceNumber || '',
+            'Descripción': q.shortDescription || '',
+        }));
+
+        const worksheet = XLSX.utils.json_to_sheet(dataToExport);
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, worksheet, isAdmin ? "Todas las Cotizaciones" : "Mis Cotizaciones");
+        const prefix = isAdmin ? 'Todas_las_Cotizaciones' : 'Mis_Cotizaciones';
+        XLSX.writeFile(workbook, `${prefix}_${format(new Date(), "yyyy-MM-dd")}.xlsx`);
+    };
+
+    return (
+        <div className="grid gap-6">
+            <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-6">
+                <StatCard
+                    title={isAdmin ? "Total de Cotizaciones" : "Mis Cotizaciones"}
+                    value={`${visibleQuotes.length}`}
+                    icon={<FileText className="h-4 w-4 text-muted-foreground" />}
+                />
+            </div>
+            <p className="text-sm text-muted-foreground">
+                {isAdmin
+                    ? "Incluye todas las cotizaciones del sistema, de cualquier fecha y estado."
+                    : "Incluye únicamente las cotizaciones creadas por ti, de cualquier fecha y estado."}
+            </p>
+            <div className="flex justify-end mt-4 gap-2">
+                <Button onClick={handleDownloadAllQuotes} disabled={visibleQuotes.length === 0}>
+                    <Download className="mr-2 h-4 w-4" />
+                    {isAdmin ? 'Descargar todas las cotizaciones' : 'Descargar mis cotizaciones'}
+                </Button>
+            </div>
+        </div>
+    );
+}
 function ComprasReportTab({ allPurchaseOrders, range, selectedSupplier }: { allPurchaseOrders: PurchaseOrder[], allSuppliers: Supplier[], range?: DateRange, selectedSupplier: string | null }) {
      const { currentPeriodStats } = useMemo(() => {
         if (!range?.from || !range?.to) return { currentPeriodStats: null };
