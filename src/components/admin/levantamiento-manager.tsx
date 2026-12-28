@@ -350,7 +350,7 @@ export function LevantamientoManager() {
                 <TableBody>
                   {filteredLevantamientos.map((item) => (
                     <TableRow key={item.id} className="hover:bg-muted/50">
-                      <TableCell className="font-semibold text-primary">
+                      <TableCell className="font-mono text-xs font-semibold text-primary whitespace-nowrap">
                         {item.folio || "S/F"}
                       </TableCell>
                       <TableCell>

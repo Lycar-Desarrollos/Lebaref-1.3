@@ -293,7 +293,11 @@ export function TicketTable() {
         header: "ID",
         cell: ({ row }) => {
             const ticketNumber = row.original.ticketNumber;
-            return ticketNumber ? `ORD-${String(ticketNumber).padStart(3, '0')}` : row.original.id.substring(0, 7);
+            return (
+              <span className="font-mono text-xs font-semibold whitespace-nowrap">
+                {ticketNumber ? `ORD-${String(ticketNumber).padStart(3, '0')}` : row.original.id.substring(0, 7)}
+              </span>
+            );
         }
       },
       {

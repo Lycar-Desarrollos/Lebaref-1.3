@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { collection, doc, onSnapshot, query, setDoc, updateDoc, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
@@ -64,7 +64,6 @@ import {
   Link2,
   Upload,
   FileSpreadsheet,
-  Compass,
   Camera,
   X,
   MessageCircle,
@@ -77,11 +76,6 @@ import {
   resolveInventoryPermissions,
   type InventoryPermissions,
 } from "@/lib/inventory-utils";
-import {
-  haVistoTourSolicitudes,
-  iniciarTourSolicitudesCompra,
-  reiniciarEstadoTourSolicitudes,
-} from "@/lib/solicitudes-tour";
 import {
   ESTATUS,
   LUGARES,
@@ -2711,11 +2705,11 @@ function BandejaComprasSection({
                       onCheckedChange={() => alternar(s.folioWeb)}
                     />
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => alAbrirSolicitud(s.folioWeb)}
-                      className="font-mono font-semibold text-primary hover:underline"
+                      className="font-mono text-xs font-semibold text-primary hover:underline whitespace-nowrap"
                     >
                       {s.folioWeb}
                     </button>
@@ -3708,10 +3702,8 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
   const { user, isLoading: authLoading } = useAuth();
   const searchParams = useSearchParams();
   const urlTab = searchParams?.get("tab");
-  const urlTour = searchParams?.get("tour");
   const [userData, setUserData] = useState<Record<string, any> | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(true);
-  const tourAutoDisparadoRef = useRef(false);
 
   const { toast } = useToast();
   const [vistaActual, setVistaActual] = useState<"bandejas" | "nueva" | "editar" | "detalle">("bandejas");
@@ -3818,41 +3810,6 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
     );
   }, [folioSeleccionado, todasSolicitudes.datos, misSolicitudes.datos, areaSolicitudes.datos]);
 
-  const handleIniciarOReiniciarTour = () => {
-    reiniciarEstadoTourSolicitudes(user?.uid);
-    iniciarTourSolicitudesCompra({
-      uid: user?.uid,
-      esEncargado,
-      tieneAprobaciones,
-      bloqueadoFinDeSemana,
-      cambiarVista: (v) => setVistaActual(v),
-      cambiarTab: (t) => setTabActiva(t),
-    });
-  };
-
-  useEffect(() => {
-    if (!usuarioListo || !hasPrAccess || tourAutoDisparadoRef.current || mode !== "module") return;
-    const forzarPorUrl = urlTour === "1" || urlTour === "reset";
-    const enVistaPrincipal = !urlTab || urlTab === "mias";
-    if (forzarPorUrl || (enVistaPrincipal && !haVistoTourSolicitudes(user?.uid))) {
-      tourAutoDisparadoRef.current = true;
-      if (urlTour === "reset") {
-        reiniciarEstadoTourSolicitudes(user?.uid);
-      }
-      const timer = setTimeout(() => {
-        iniciarTourSolicitudesCompra({
-          uid: user?.uid,
-          esEncargado,
-          tieneAprobaciones,
-          bloqueadoFinDeSemana,
-          cambiarVista: (v) => setVistaActual(v),
-          cambiarTab: (t) => setTabActiva(t),
-        });
-      }, 450);
-      return () => clearTimeout(timer);
-    }
-  }, [usuarioListo, hasPrAccess, mode, urlTab, urlTour, user?.uid, esEncargado, tieneAprobaciones, bloqueadoFinDeSemana]);
-
   if (authLoading || loadingProfile) {
     return (
       <div className="flex h-64 w-full items-center justify-center">
@@ -3945,16 +3902,6 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
         </div>
 
         <div id="tour-acciones-guia" className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={handleIniciarOReiniciarTour}
-            title="Reiniciar y comenzar desde el Paso 1 el recorrido interactivo Driver.js del módulo"
-            className="gap-2 border-indigo-300 text-indigo-700 hover:bg-indigo-50 dark:border-indigo-800 dark:text-indigo-400"
-          >
-            <Compass className="h-4 w-4" />
-            Recorrido Guiado
-          </Button>
           <Button
             type="button"
             variant="outline"
@@ -4066,14 +4013,14 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
                     ) : (
                       listaMisSolicitudes.map((s) => (
                         <TableRow key={s.folioWeb}>
-                          <TableCell>
+                          <TableCell className="whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => {
                                 setFolioSeleccionado(s.folioWeb);
                                 setVistaActual("detalle");
                               }}
-                              className="font-mono font-semibold text-primary hover:underline"
+                              className="font-mono text-xs font-semibold text-primary hover:underline whitespace-nowrap"
                             >
                               {s.folioWeb}
                             </button>

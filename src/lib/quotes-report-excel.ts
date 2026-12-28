@@ -2,13 +2,14 @@ import * as XLSX from "xlsx";
 import { format } from "date-fns";
 import type { Quote } from "@/components/admin/quote-manager";
 import { computeItemsSubtotal } from "@/lib/quote-excel";
+import { compareLebarefFolios } from "@/lib/folio-utils";
 
 export type QuotesReportRange = { from?: Date; to?: Date };
 
 const PARTIDAS_HEADERS = ['ID Cotización', 'Cliente', 'No.', 'Tipo', 'Descripción', 'Unidad', 'Cantidad', 'Precio Unitario', 'Importe'];
 const money = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
-function parseQuoteDate(d?: string): Date | null {
+export function parseQuoteDate(d?: string): Date | null {
     if (!d) return null;
     const parsed = d.includes('T') ? new Date(d) : new Date(d.replace(/-/g, '/'));
     return isNaN(parsed.getTime()) ? null : parsed;
@@ -27,14 +28,22 @@ export function filterQuotesByRange(quotes: Quote[], range?: QuotesReportRange):
     });
 }
 
-/**
- * Reporte general de cotizaciones en Excel.
- * Recibe las cotizaciones YA filtradas por permisos (admin: todas; usuario: solo las suyas).
- * `range` es opcional: si se indica, solo se incluyen las cotizaciones de ese periodo.
- */
-export function downloadQuotesReportExcel(quotes: Quote[], isAdmin: boolean, range?: QuotesReportRange) {
-    const inRange = filterQuotesByRange(quotes, range);
-    const sorted = [...inRange].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+export function buildQuotesReportWorkbook(
+    quotes: Quote[],
+    isAdmin: boolean,
+    range?: QuotesReportRange,
+    selectedClient?: string | null
+) {
+    let inRange = filterQuotesByRange(quotes, range);
+    if (selectedClient) {
+        inRange = inRange.filter(q => q.clientName === selectedClient);
+    }
+    const sorted = [...inRange].sort((a, b) => {
+        const ta = parseQuoteDate(a.date)?.getTime() ?? 0;
+        const tb = parseQuoteDate(b.date)?.getTime() ?? 0;
+        if (tb !== ta) return tb - ta;
+        return compareLebarefFolios(b.quoteNumber, a.quoteNumber);
+    });
     const fmtDate = (d?: string) => {
         const parsed = parseQuoteDate(d);
         return parsed ? parsed.toLocaleDateString('es-MX', { timeZone: 'UTC' }) : '';
@@ -92,9 +101,28 @@ export function downloadQuotesReportExcel(quotes: Quote[], isAdmin: boolean, ran
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, isAdmin ? "Todas las Cotizaciones" : "Mis Cotizaciones");
     XLSX.utils.book_append_sheet(workbook, partidasSheet, "Partidas");
+
     const prefix = isAdmin ? 'Todas_las_Cotizaciones' : 'Mis_Cotizaciones';
+    const clientPart = selectedClient ? `_${selectedClient.replace(/\s+/g, '_')}` : '';
     const rangePart = range?.from
         ? `_${format(range.from, "yyyy-MM-dd")}_a_${format(range.to ?? range.from, "yyyy-MM-dd")}`
-        : `_${format(new Date(), "yyyy-MM-dd")}`;
-    XLSX.writeFile(workbook, `${prefix}${rangePart}.xlsx`);
+        : `_Historial_Completo_${format(new Date(), "yyyy-MM-dd")}`;
+    const fileName = `${prefix}${clientPart}${rangePart}.xlsx`;
+
+    return { workbook, fileName };
+}
+
+/**
+ * Reporte general de cotizaciones en Excel.
+ * Recibe las cotizaciones YA filtradas por permisos (admin: todas; usuario: solo las suyas).
+ * `range` es opcional: si se indica, solo se incluyen las cotizaciones de ese periodo.
+ */
+export function downloadQuotesReportExcel(
+    quotes: Quote[],
+    isAdmin: boolean,
+    range?: QuotesReportRange,
+    selectedClient?: string | null
+) {
+    const { workbook, fileName } = buildQuotesReportWorkbook(quotes, isAdmin, range, selectedClient);
+    XLSX.writeFile(workbook, fileName);
 }

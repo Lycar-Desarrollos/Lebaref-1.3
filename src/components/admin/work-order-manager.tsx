@@ -38,6 +38,7 @@ import { WorkOrderForm } from "@/components/forms/work-order-form";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { getAutoTableJustifyHooks, type PdfTextAlign, type PdfFontStyle } from "@/lib/pdf-text-utils";
+import { compareLebarefFolios } from "@/lib/folio-utils";
 import {
   collection, onSnapshot, deleteDoc, doc, serverTimestamp,
   runTransaction, updateDoc, getDoc, query, where, or,
@@ -249,7 +250,7 @@ const getValidTransitions = (current: string): string[] =>
 
 // ─── PDF Generator Profesional (sin precios) ─────────────────────────────
 export const generateWorkOrderPDFDoc = (ot: Partial<WorkOrder> & { items: WorkOrderItem[] }): jsPDF => {
-  const doc = new jsPDF();
+  const doc = new jsPDF({ compress: true });
   const justifyHooks = getAutoTableJustifyHooks(doc);
   const pageHeight = doc.internal.pageSize.height;
   const pageWidth  = doc.internal.pageSize.width;
@@ -266,7 +267,7 @@ export const generateWorkOrderPDFDoc = (ot: Partial<WorkOrder> & { items: WorkOr
   const drawHeader = () => {
     // Membrete Superior con Logo
     try {
-      doc.addImage(LOGO_BASE64, "PNG", margin, 6, 46, 25.8);
+      doc.addImage(LOGO_BASE64, "PNG", margin, 6, 46, 25.8, "lebaref_logo", "FAST");
     } catch (e) {
       console.warn("Logo no disponible:", e);
     }
@@ -807,7 +808,13 @@ export function WorkOrderManager() {
           # OT <ArrowUpDown className="ml-2 h-4 w-4" />
         </Button>
       ),
-      cell: ({ row }) => <span className="font-mono font-bold text-foreground">{row.original.otNumber || "N/A"}</span>,
+      sortingFn: (rowA, rowB) =>
+        compareLebarefFolios(rowA.original.otNumber, rowB.original.otNumber),
+      cell: ({ row }) => (
+        <span className="font-mono text-xs font-bold text-foreground whitespace-nowrap">
+          {row.original.otNumber || "N/A"}
+        </span>
+      ),
     },
     {
       accessorKey: "quoteNumber",
@@ -817,11 +824,13 @@ export function WorkOrderManager() {
           Cot. Origen <ArrowUpDown className="ml-2 h-4 w-4" />
         </Button>
       ),
+      sortingFn: (rowA, rowB) =>
+        compareLebarefFolios(rowA.original.quoteNumber, rowB.original.quoteNumber),
       cell: ({ row }) => row.original.quoteNumber
         ? (
-          <Button variant="link" size="sm" className="h-auto p-0 text-xs font-mono font-semibold"
+          <Button variant="link" size="sm" className="h-auto p-0 text-xs font-mono font-semibold whitespace-nowrap"
             onClick={() => router.push(`/admin/quotes?id=${row.original.quoteId}`)}>
-            <LinkIcon className="mr-1 h-3 w-3" />{row.original.quoteNumber}
+            <LinkIcon className="mr-1 h-3 w-3 shrink-0" />{row.original.quoteNumber}
           </Button>
         )
         : <span className="text-muted-foreground text-xs">—</span>,
@@ -847,9 +856,18 @@ export function WorkOrderManager() {
           Fecha <ArrowUpDown className="ml-2 h-4 w-4" />
         </Button>
       ),
+      sortingFn: (rowA, rowB) => {
+        const ta = rowA.original.date ? new Date(rowA.original.date.replace(/-/g, "/")).getTime() : 0;
+        const tb = rowB.original.date ? new Date(rowB.original.date.replace(/-/g, "/")).getTime() : 0;
+        return ta - tb;
+      },
       cell: ({ row }) => {
         if (!row.original.date) return "N/A";
-        return new Date(row.original.date.replace(/-/g, "/")).toLocaleDateString("es-MX", { timeZone: "UTC" });
+        return (
+          <span className="whitespace-nowrap text-xs">
+            {new Date(row.original.date.replace(/-/g, "/")).toLocaleDateString("es-MX", { timeZone: "UTC" })}
+          </span>
+        );
       },
     },
     {

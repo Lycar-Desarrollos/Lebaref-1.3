@@ -66,9 +66,11 @@ import {
   Send,
   Save,
   SlidersHorizontal,
-  Bell
+  Bell,
+  ArrowUpDown
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { compareLebarefFolios } from "@/lib/folio-utils";
 import { errorEmitter } from "@/lib/error-emitter";
 import { FirestorePermissionError } from "@/lib/errors";
 
@@ -251,6 +253,30 @@ export default function CuentasPorCobrarPage() {
   // PDF Comment Dialog State
   const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
   const [pdfComment, setPdfComment] = useState<string>("");
+
+  // Ordenamiento determinista de tabla CxC (soporta folios 2026 y DDMMAA 2027+)
+  type CxcSortField =
+    | "date"
+    | "quoteNumber"
+    | "otNumber"
+    | "clientName"
+    | "total"
+    | "pendingAmount"
+    | "expirationDate"
+    | "daysOverdue";
+  const [cxcSort, setCxcSort] = useState<{ field: CxcSortField; dir: "asc" | "desc" }>({
+    field: "date",
+    dir: "desc",
+  });
+
+  const toggleCxcSort = (field: CxcSortField) => {
+    setCxcSort((prev) =>
+      prev.field === field
+        ? { field, dir: prev.dir === "asc" ? "desc" : "asc" }
+        : { field, dir: field === "clientName" || field === "quoteNumber" || field === "otNumber" ? "asc" : "desc" }
+    );
+    setCurrentPage(1);
+  };
 
   // Load preferences from local storage and user profile
   useEffect(() => {
@@ -674,7 +700,7 @@ export default function CuentasPorCobrarPage() {
 
   // Filter quotes based on search, client, service, responsable, OT, date, and status
   const filteredQuotes = useMemo(() => {
-    return quotes.filter(q => {
+    const matching = quotes.filter(q => {
       // BASE FILTER: Solo cotizaciones aceptadas o pagadas aparecen en CxC
       if (q.status !== "Aceptada" && q.status !== "Pagada") return false;
 
@@ -771,7 +797,41 @@ export default function CuentasPorCobrarPage() {
 
       return true;
     });
-  }, [quotes, statusFilter, otFilter, selectedClient, serviceTypeFilter, responsableFilter, date, searchQuery, getQuoteCalculations, preferences, isGlobalCobranza, user]);
+
+    const factor = cxcSort.dir === "asc" ? 1 : -1;
+    return [...matching].sort((a, b) => {
+      const calcA = getQuoteCalculations(a);
+      const calcB = getQuoteCalculations(b);
+      let cmp = 0;
+
+      if (cxcSort.field === "quoteNumber") {
+        cmp = compareLebarefFolios(a.quoteNumber, b.quoteNumber);
+      } else if (cxcSort.field === "otNumber") {
+        cmp = compareLebarefFolios(calcA.linkedOt?.otNumber, calcB.linkedOt?.otNumber);
+      } else if (cxcSort.field === "clientName") {
+        cmp = (a.clientName || "").localeCompare(b.clientName || "", "es", {
+          sensitivity: "base",
+        });
+      } else if (cxcSort.field === "total") {
+        cmp = calcA.total - calcB.total;
+      } else if (cxcSort.field === "pendingAmount") {
+        cmp = calcA.pendingAmount - calcB.pendingAmount;
+      } else if (cxcSort.field === "expirationDate") {
+        cmp =
+          (calcA.expirationDate?.getTime() ?? 0) -
+          (calcB.expirationDate?.getTime() ?? 0);
+      } else if (cxcSort.field === "daysOverdue") {
+        cmp = calcA.daysOverdue - calcB.daysOverdue;
+      } else {
+        const ta = parseDateSafe(a.date)?.getTime() ?? 0;
+        const tb = parseDateSafe(b.date)?.getTime() ?? 0;
+        cmp = ta - tb;
+      }
+
+      if (cmp !== 0) return cmp * factor;
+      return compareLebarefFolios(a.quoteNumber, b.quoteNumber) * factor;
+    });
+  }, [quotes, statusFilter, otFilter, selectedClient, serviceTypeFilter, responsableFilter, date, searchQuery, getQuoteCalculations, preferences, isGlobalCobranza, user, cxcSort]);
 
   // Financial KPIs & Executive Statistics
   const stats = useMemo(() => {
@@ -1091,6 +1151,28 @@ export default function CuentasPorCobrarPage() {
     });
 
     const worksheet = XLSX.utils.json_to_sheet(dataToExport);
+    worksheet["!cols"] = [
+      { wch: 18 }, // No. Cotización (soporta C03-100127-0036)
+      { wch: 18 }, // Orden de Trabajo (OT)
+      { wch: 14 }, // Estado OT
+      { wch: 22 }, // Técnico OT
+      { wch: 15 }, // No. Factura
+      { wch: 30 }, // Cliente
+      { wch: 18 }, // Tipo de Servicio
+      { wch: 22 }, // Responsable
+      { wch: 15 }, // Subtotal
+      { wch: 14 }, // IVA
+      { wch: 16 }, // Total Cotizado
+      { wch: 16 }, // Monto Abonado
+      { wch: 16 }, // Saldo Pendiente
+      { wch: 14 }, // Fecha Emisión
+      { wch: 16 }, // Fecha Vencimiento
+      { wch: 13 }, // Días Vencidos
+      { wch: 20 }, // Estado de Pago
+      { wch: 24 }, // Alerta Operativa
+      { wch: 16 }, // Promesa de Pago
+      { wch: 36 }, // Último Seguimiento
+    ];
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Detalle CxC");
 
@@ -1327,18 +1409,18 @@ export default function CuentasPorCobrarPage() {
       alternateRowStyles: { fillColor: [248, 250, 252] },
       styles: { fontSize: 7, cellPadding: 2 },
       columnStyles: {
-        0: { cellWidth: 18 }, // Folio
-        1: { cellWidth: 22 }, // OT (evita cortes como OT00-000 \n 1)
+        0: { cellWidth: 26 }, // Folio (soporta folios 15 chars ej. C03-100127-0036 en 1 línea)
+        1: { cellWidth: 25 }, // OT (soporta OT03-100127-0036 sin corte)
         2: { cellWidth: 20 }, // Factura
-        3: { cellWidth: 42 }, // Cliente
-        4: { cellWidth: 20 }, // Servicio
+        3: { cellWidth: 35 }, // Cliente
+        4: { cellWidth: 19 }, // Servicio
         5: { cellWidth: 22, halign: "right" }, // Total
         6: { cellWidth: 22, halign: "right" }, // Abonado
         7: { cellWidth: 22, halign: "right" }, // Pendiente
         8: { cellWidth: 19 }, // Emisión
-        9: { cellWidth: 23 }, // Vencimiento (evita corte Vencimien \n to)
+        9: { cellWidth: 23 }, // Vencimiento
         10: { cellWidth: 12, halign: "center" }, // Mora
-        11: { cellWidth: 27 }, // Estado
+        11: { cellWidth: 24 }, // Estado (suma total exacta = 269 mm en A4 horizontal)
       },
       didDrawPage: (data) => {
         if (data.pageNumber > 1) {
@@ -2028,22 +2110,86 @@ export default function CuentasPorCobrarPage() {
 
               {/* Table */}
               <div className="rounded-xl border overflow-x-auto shadow-sm">
-                <Table className="min-w-[1500px]">
-                  <TableHeader className="bg-slate-50">
+                <Table className="min-w-[1550px]">
+                  <TableHeader className="bg-slate-50 dark:bg-slate-900/40">
                     <TableRow>
-                      <TableHead className="w-[110px] whitespace-nowrap">No. Cotización</TableHead>
-                      <TableHead className="w-[120px] whitespace-nowrap">No. OT</TableHead>
+                      <TableHead className="min-w-[142px] whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleCxcSort("quoteNumber")}
+                          className="inline-flex items-center gap-1 font-medium hover:text-foreground transition-colors"
+                        >
+                          No. Cotización <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </TableHead>
+                      <TableHead className="min-w-[140px] whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleCxcSort("otNumber")}
+                          className="inline-flex items-center gap-1 font-medium hover:text-foreground transition-colors"
+                        >
+                          No. OT <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </TableHead>
                       <TableHead className="w-[120px] whitespace-nowrap">No. Factura</TableHead>
-                      <TableHead className="min-w-[180px]">Cliente</TableHead>
+                      <TableHead className="min-w-[180px]">
+                        <button
+                          type="button"
+                          onClick={() => toggleCxcSort("clientName")}
+                          className="inline-flex items-center gap-1 font-medium hover:text-foreground transition-colors"
+                        >
+                          Cliente <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </TableHead>
                       <TableHead className="min-w-[140px]">Responsable</TableHead>
                       <TableHead className="w-[120px] whitespace-nowrap">Departamento</TableHead>
                       <TableHead className="w-[110px] whitespace-nowrap">Servicio</TableHead>
-                      <TableHead className="text-right w-[110px] whitespace-nowrap">Total</TableHead>
+                      <TableHead className="text-right w-[115px] whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleCxcSort("total")}
+                          className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground transition-colors ml-auto"
+                        >
+                          Total <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </TableHead>
                       <TableHead className="text-right w-[110px] whitespace-nowrap">Abonado</TableHead>
-                      <TableHead className="text-right w-[120px] whitespace-nowrap">Saldo Pend.</TableHead>
-                      <TableHead className="w-[100px] whitespace-nowrap">Emisión</TableHead>
-                      <TableHead className="w-[105px] whitespace-nowrap">Vencimiento</TableHead>
-                      <TableHead className="w-[80px] text-center whitespace-nowrap">Mora</TableHead>
+                      <TableHead className="text-right w-[125px] whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleCxcSort("pendingAmount")}
+                          className="inline-flex items-center justify-end gap-1 font-medium hover:text-foreground transition-colors ml-auto"
+                        >
+                          Saldo Pend. <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </TableHead>
+                      <TableHead className="w-[105px] whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleCxcSort("date")}
+                          className="inline-flex items-center gap-1 font-medium hover:text-foreground transition-colors"
+                        >
+                          Emisión <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </TableHead>
+                      <TableHead className="w-[115px] whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleCxcSort("expirationDate")}
+                          className="inline-flex items-center gap-1 font-medium hover:text-foreground transition-colors"
+                        >
+                          Vencimiento <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </TableHead>
+                      <TableHead className="w-[85px] text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleCxcSort("daysOverdue")}
+                          className="inline-flex items-center justify-center gap-1 font-medium hover:text-foreground transition-colors"
+                        >
+                          Mora <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </TableHead>
                       <TableHead className="w-[160px] whitespace-nowrap">Estado de Cobro</TableHead>
                       <TableHead className="w-[120px] text-right whitespace-nowrap">Acciones</TableHead>
                     </TableRow>

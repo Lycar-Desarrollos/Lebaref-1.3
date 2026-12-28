@@ -55,6 +55,7 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { getAutoTableJustifyHooks, type PdfTextAlign, type PdfFontStyle } from "@/lib/pdf-text-utils";
 import { buildQuoteItemsRows, computeItemsSubtotal } from "@/lib/quote-excel";
+import { compareLebarefFolios, generateVersionedFolio } from "@/lib/folio-utils";
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, runTransaction, getDoc, writeBatch, query, where, getDocs } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { Badge } from "../ui/badge";
@@ -420,7 +421,7 @@ const createOrUpdateTicketFromQuote = async (quote: Quote, currentUserId: string
 };
 
 export const generateQuotePDFDoc = (quote: Partial<Quote> & { items: QuoteItem[] }): jsPDF => {
-    const doc = new jsPDF();
+    const doc = new jsPDF({ compress: true });
     const justifyHooks = getAutoTableJustifyHooks(doc);
     const quoteId = quote.quoteNumber || "BORRADOR";
     const pageHeight = doc.internal.pageSize.height;
@@ -431,7 +432,7 @@ export const generateQuotePDFDoc = (quote: Partial<Quote> & { items: QuoteItem[]
     let lastDrawnPage = 1;
 
     const drawHeader = () => {
-        doc.addImage(LOGO_BASE64, 'PNG', pageMargin, 5, 45, 25.3);
+        doc.addImage(LOGO_BASE64, 'PNG', pageMargin, 5, 45, 25.3, 'lebaref_logo', 'FAST');
         
         const headerDetailsX = pageWidth - pageMargin;
         doc.setFont("helvetica", "bold");
@@ -754,12 +755,14 @@ export const generateQuotePDFDoc = (quote: Partial<Quote> & { items: QuoteItem[]
     return doc;
 };
 
-const downloadPDF = async (quote: Quote) => {
+export const downloadQuotePDF = async (quote: Quote) => {
     const doc = generateQuotePDFDoc(quote);
     doc.save(`${quote.quoteNumber}.pdf`);
 };
 
-const downloadExcel = (quote: Quote) => {
+const downloadPDF = downloadQuotePDF;
+
+export const downloadQuoteExcel = (quote: Quote) => {
     const quoteId = quote.quoteNumber;
 
     // Partidas y sub-partidas (No. 1, 2, 2.1, 2.2…) — mismo formato que acepta "Importar Excel"
@@ -784,6 +787,8 @@ const downloadExcel = (quote: Quote) => {
     XLSX.utils.book_append_sheet(wb, ws, "Cotizacion");
     XLSX.writeFile(wb, `${quoteId}.xlsx`);
 };
+
+const downloadExcel = downloadQuoteExcel;
 
 export function QuoteManager() {
   const { user, isLoading: authIsLoading } = useAuth();
@@ -993,7 +998,7 @@ export function QuoteManager() {
                 toast({ title: "Cotización Actualizada", description: `La cotización para ${quoteData.clientName} ha sido actualizada.` });
             }
         } else { 
-            await runTransaction(db, async (transaction) => {
+            const createdQuoteNumber = await runTransaction(db, async (transaction) => {
                 if (!user) throw new Error("User not authenticated");
                 const userDocRef = doc(db, "users", user.uid);
                 const userDoc = await transaction.get(userDocRef);
@@ -1006,14 +1011,20 @@ export function QuoteManager() {
                 const newQuoteCounter = (userData.quoteCounter || 0) + 1;
                 const userCode = userData.userCode || "00";
             
-                const newQuoteNumber = `C${userCode}-${String(newQuoteCounter).padStart(4, '0')}`;
+                const newQuoteNumber = generateVersionedFolio({
+                    prefix: "C",
+                    userCode,
+                    sequence: newQuoteCounter,
+                    date: quoteData.date,
+                });
             
                 transaction.update(userDocRef, { quoteCounter: newQuoteCounter });
             
                 const newQuoteRef = doc(collection(db, "quotes"));
                 transaction.set(newQuoteRef, { ...quoteData, quoteNumber: newQuoteNumber, userId: user.uid });
+                return newQuoteNumber;
             });
-            toast({ title: "Cotización Creada", description: `Una nueva cotización ha sido creada.` });
+            toast({ title: "Cotización Creada", description: `La cotización ${createdQuoteNumber} ha sido creada.` });
         }
         setIsFormOpen(false);
         setSelectedQuote(null);
@@ -1188,13 +1199,12 @@ export function QuoteManager() {
             ID <ArrowUpDown className="ml-2 h-3.5 w-3.5" />
           </Button>
         ),
-        sortingFn: (rowA, rowB) => {
-          const a = rowA.original.quoteNumber || "";
-          const b = rowB.original.quoteNumber || "";
-          return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
-        },
+        sortingFn: (rowA, rowB) =>
+          compareLebarefFolios(rowA.original.quoteNumber, rowB.original.quoteNumber),
         cell: ({ row }) => (
-          <span className="font-semibold text-foreground">{row.original.quoteNumber || "—"}</span>
+          <span className="font-mono text-xs font-semibold text-foreground whitespace-nowrap">
+            {row.original.quoteNumber || "—"}
+          </span>
         ),
       },
       { 
@@ -1292,7 +1302,11 @@ export function QuoteManager() {
         cell: ({ row }) => {
           if (!row.original.date) return <span className="text-muted-foreground">—</span>;
           const localDate = new Date(row.original.date.replace(/-/g, "/"));
-          return localDate.toLocaleDateString("es-MX", { timeZone: "UTC" });
+          return (
+            <span className="whitespace-nowrap text-xs">
+              {localDate.toLocaleDateString("es-MX", { timeZone: "UTC" })}
+            </span>
+          );
         } 
       },
       {
@@ -1303,13 +1317,26 @@ export function QuoteManager() {
           </Button>
         ),
         sortingFn: (rowA, rowB) => {
-          const totalA = rowA.original.total ?? (rowA.original.items?.reduce((sum, item) => sum + item.price * item.quantity, 0) * (1 + (rowA.original.iva ?? 16)/100)) ?? 0;
-          const totalB = rowB.original.total ?? (rowB.original.items?.reduce((sum, item) => sum + item.price * item.quantity, 0) * (1 + (rowB.original.iva ?? 16)/100)) ?? 0;
+          const totalA =
+            rowA.original.total ??
+            computeItemsSubtotal(rowA.original.items || []) *
+              (1 + (rowA.original.iva ?? 16) / 100);
+          const totalB =
+            rowB.original.total ??
+            computeItemsSubtotal(rowB.original.items || []) *
+              (1 + (rowB.original.iva ?? 16) / 100);
           return totalA - totalB;
         },
         cell: ({ row }) => {
-          const total = row.original.total ?? (row.original.items?.reduce((sum, item) => sum + item.price * item.quantity, 0) * (1 + (row.original.iva ?? 16)/100)) ?? 0;
-          return <span className="font-semibold text-foreground">${total.toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>;
+          const total =
+            row.original.total ??
+            computeItemsSubtotal(row.original.items || []) *
+              (1 + (row.original.iva ?? 16) / 100);
+          return (
+            <span className="font-semibold text-foreground whitespace-nowrap tabular-nums">
+              ${total.toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          );
         },
       },
       { 

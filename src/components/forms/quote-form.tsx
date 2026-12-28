@@ -446,7 +446,11 @@ export function QuoteForm({
     setIsComboboxOpen(false);
   };
 
-  const quoteIdDisplay = quote?.quoteNumber ? `C01-${String(quote.quoteNumber).padStart(4, '0')}` : "Nueva Cotización";
+  const quoteIdDisplay = quote?.quoteNumber
+    ? /^\d+$/.test(String(quote.quoteNumber))
+      ? `C01-${String(quote.quoteNumber).padStart(4, "0")}`
+      : String(quote.quoteNumber)
+    : "Nueva Cotización";
 
   const watchedObservations = form.watch("observations");
   const watchedObservationsAlign = (form.watch("observationsAlign") as PdfTextAlign) || "justify";

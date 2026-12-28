@@ -72,20 +72,16 @@ import {
 } from "@/components/ui/command";
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, runTransaction, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { LOGO_BASE64 } from "@/lib/logo-base64";
 import { useAuth } from "@/hooks/use-auth";
 import { errorEmitter } from "@/lib/error-emitter";
 import { FirestorePermissionError } from "@/lib/errors";
 import { Badge } from "../ui/badge";
 import { cn } from "@/lib/utils";
-import type { Quote } from "./quote-manager";
+import { downloadQuotePDF, downloadQuoteExcel, type Quote } from "./quote-manager";
+import { generateVersionedFolio } from "@/lib/folio-utils";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { QuoteForm } from "../forms/quote-form";
-import jsPDF from "jspdf";
-import autoTable from "jspdf-autotable";
-import { getAutoTableJustifyHooks } from "@/lib/pdf-text-utils";
 import type { Client } from "./client-manager";
-import * as XLSX from "xlsx";
 import { User } from "firebase/auth";
 import { useSearchParams } from "next/navigation";
 import { DateRange } from "react-day-picker";
@@ -124,311 +120,6 @@ type UserProfile = {
   quoteCounter: number;
   purchaseOrderCounter: number;
   displayName: string;
-};
-
-const downloadQuotePDF = async (quote: Quote) => {
-    const doc = new jsPDF();
-    const justifyHooks = getAutoTableJustifyHooks(doc);
-    const quoteId = quote.quoteNumber;
-    const pageHeight = doc.internal.pageSize.height;
-    const pageWidth = doc.internal.pageSize.width;
-    const pageMargin = 14;
-    const bottomMargin = 40; 
-    const topMargin = 40;
-    let lastDrawnPage = 1;
-
-    const drawHeader = () => {
-        doc.addImage(LOGO_BASE64, 'PNG', pageMargin, 5, 45, 25.3);
-        
-        const headerDetailsX = pageWidth - pageMargin;
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(12);
-        doc.setTextColor(0, 0, 0);
-        doc.text(`COTIZACIÓN`, headerDetailsX, 20 - 2, { align: 'right' });
-        
-        doc.setFont("helvetica", "normal").setFontSize(10).setTextColor(0, 0, 0);
-        doc.text(`${quoteId}`, headerDetailsX, 20 + 4, { align: 'right' });
-
-        doc.setDrawColor(221, 221, 221); 
-        doc.line(pageMargin, 32, pageWidth - pageMargin, 32);
-        doc.setTextColor(0, 0, 0);
-    };
-
-    drawHeader(); 
-
-    const localDate = new Date(quote.date.replace(/-/g, '\/'));
-    
-    const clientInfo = [
-        `Empresa: ${quote.clientName}`,
-        `Teléfono: ${quote.clientPhone}`,
-        `Dirección: ${quote.clientAddress}`,
-        `RFC: ${quote.rfc || 'N/A'}`,
-    ].join('\n');
-
-    const quoteInfo = [
-        `Fecha: ${localDate.toLocaleDateString('es-MX', {timeZone: 'UTC'})}`,
-        `Ciudad: Mérida, Yucatán`,
-        `Tipo de Servicio: ${quote.tipoServicio || 'N/A'}`,
-        `Tipo de Trabajo: ${quote.tipoTrabajo || 'N/A'}`,
-        `Equipo/Lugar: ${quote.equipoLugar || 'N/A'}`,
-    ].join('\n');
-    
-    const companyInfo = [
-        "Calle 33 No. 259 Num int 2 por 12 y 14 Col. Santa María Chuburna CP. 97138, Mérida, Yucatán",
-        "",
-        "Oficinas: 990 101 0387",
-        "Correo: corporativo@lebaref.com",
-    ].join('\n');
-
-    autoTable(doc, {
-        startY: 37,
-        ...justifyHooks,
-        head: [['DATOS DEL CLIENTE', 'DATOS DE LA COTIZACIÓN', 'CONTACTO LEBAREF']],
-        body: [[clientInfo, quoteInfo, companyInfo]],
-        theme: 'grid',
-        headStyles: {
-            fontStyle: 'bold',
-            fillColor: [240, 240, 240],
-            textColor: [0,0,0],
-            fontSize: 8,
-        },
-        styles: {
-            fontSize: 7,
-            cellPadding: 2,
-            overflow: 'linebreak',
-            valign: 'top',
-            textColor: [0, 0, 0],
-        },
-        columnStyles: {
-            0: { cellWidth: 60 },
-            1: { cellWidth: 60 },
-            2: { cellWidth: 62 },
-        },
-        margin: { top: topMargin, left: pageMargin, right: pageMargin },
-    });
-    
-    let finalY = (doc as any).lastAutoTable.finalY;
-
-    autoTable(doc, {
-        startY: finalY + 2,
-        ...justifyHooks,
-        didDrawPage: (data) => {
-            if (data.pageNumber > lastDrawnPage) {
-               drawHeader();
-               lastDrawnPage = data.pageNumber;
-            }
-        },
-        head: [[
-            { content: 'ARTÍCULO NO.', styles: { halign: 'center' } },
-            { content: 'DESCRIPCIÓN', styles: { halign: 'left' } },
-            { content: 'UNIDAD', styles: { halign: 'center' } },
-            { content: 'CANTIDAD', styles: { halign: 'center' } },
-            { content: 'PRECIO POR UNIDAD', styles: { halign: 'center' } },
-            { content: 'TOTAL', styles: { halign: 'center' } }
-        ]],
-        body: (() => {
-            const rows: any[] = [];
-            (quote.items || []).forEach((item: any, index: number) => {
-                const hasSubItems = item.subItems && item.subItems.length > 0;
-                const itemTotal = hasSubItems
-                    ? item.subItems.reduce((s: number, si: any) => s + (si.quantity || 0) * (si.price || 0), 0)
-                    : (item.quantity || 0) * (item.price || 0);
-                const itemAlign = item.textAlign || 'justify';
-                const itemFontStyle = item.fontStyle && item.fontStyle !== 'normal'
-                    ? item.fontStyle
-                    : (hasSubItems ? 'bold' : 'normal');
-                const parentFill: [number, number, number] | undefined = hasSubItems ? [248, 250, 255] : undefined;
-
-                rows.push([
-                    { content: index + 1, styles: { halign: 'center', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } },
-                    { content: item.description, styles: { halign: itemAlign, fontStyle: itemFontStyle, ...(parentFill ? { fillColor: parentFill } : {}) } },
-                    { content: hasSubItems ? '' : (item.unidad || 'PZA'), styles: { halign: 'center', ...(parentFill ? { fillColor: parentFill } : {}) } },
-                    { content: hasSubItems ? '' : (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
-                    { content: hasSubItems ? '' : `$${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
-                    { content: `$${itemTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } }
-                ]);
-
-                if (hasSubItems) {
-                    item.subItems.forEach((sub: any, sIdx: number) => {
-                        const subTotal = (sub.quantity || 0) * (sub.price || 0);
-                        rows.push([
-                            { content: `${index + 1}.${sIdx + 1}`, styles: { halign: 'center', fontSize: 6.5, textColor: [80, 80, 80], fillColor: [255, 255, 255] } },
-                            { content: `  ${sub.description}`, styles: { halign: sub.textAlign || 'justify', fontStyle: sub.fontStyle || 'normal', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
-                            { content: sub.unidad || 'PZA', styles: { halign: 'center', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
-                            { content: (sub.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
-                            { content: `$${(sub.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
-                            { content: `$${subTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
-                        ]);
-                    });
-                }
-            });
-            return rows;
-        })(),
-        theme: 'grid',
-        headStyles: { fillColor: [41, 71, 121], textColor: 255, fontStyle: 'bold', fontSize: 7, halign: 'center' },
-        bodyStyles: { fontSize: 7, overflow: 'linebreak', textColor: [0,0,0] },
-        columnStyles: {
-            0: { cellWidth: 20 },
-            1: { cellWidth: 'auto' },
-            2: { cellWidth: 20 },
-            3: { cellWidth: 25 },
-            4: { cellWidth: 30 },
-            5: { cellWidth: 30 },
-        },
-        margin: { top: topMargin, bottom: bottomMargin, left: pageMargin, right: pageMargin }
-    });
-
-    finalY = (doc as any).lastAutoTable.finalY;
-    
-    if (finalY > pageHeight - bottomMargin - 30) {
-        doc.addPage();
-        drawHeader();
-        lastDrawnPage++;
-        finalY = topMargin;
-    }
-
-    const subtotal = quote.subtotal ?? quote.items.reduce((sum, item: any) => sum + (item.subItems && item.subItems.length > 0 ? item.subItems.reduce((s: number, si: any) => s + (si.quantity || 0) * (si.price || 0), 0) : (item.quantity || 0) * (item.price || 0)), 0);
-    const ivaPercentage = quote.iva ?? 16;
-    const ivaAmount = subtotal * (ivaPercentage / 100);
-    const total = quote.total ?? subtotal + ivaAmount;
-
-    autoTable(doc, {
-        body: [
-            ['SUBTOTAL', `$${subtotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`],
-            [`IVA (${ivaPercentage}%)`, `$${ivaAmount.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`],
-            ['TOTAL', `$${total.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`],
-        ],
-        startY: finalY + 5,
-        theme: 'grid',
-        tableWidth: 50,
-        margin: { left: pageWidth - pageMargin - 50 },
-        styles: {
-            fontSize: 8,
-            cellPadding: 2,
-        },
-        columnStyles: {
-            0: {
-                fontStyle: 'bold',
-                fillColor: [41, 71, 121], // Blue
-                textColor: 255, // White
-                halign: 'right',
-                cellWidth: 25
-            },
-            1: {
-                halign: 'right',
-                cellWidth: 25,
-                fontStyle: 'bold',
-                textColor: [0, 0, 0]
-            }
-        },
-        didParseCell: (data) => {
-            if (data.row.index === 2) { // TOTAL row
-                data.cell.styles.fontStyle = 'bold';
-            }
-        }
-    });
-
-    finalY = (doc as any).lastAutoTable.finalY;
-
-
-    if (finalY + 60 > pageHeight - bottomMargin) { 
-        doc.addPage();
-        drawHeader();
-        lastDrawnPage++;
-        finalY = topMargin;
-    }
-
-    const sectionsBody: any[] = [];
-    if (quote.observations) {
-        sectionsBody.push([{ content: 'Comentarios y Diagnóstico:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.observations, styles: { fontSize: 7, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
-    }
-    if (quote.policies) {
-        sectionsBody.push([{ content: 'Garantías:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.policies, styles: { fontSize: 6, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
-    }
-    if (quote.paymentTerms) {
-        sectionsBody.push([{ content: 'Condiciones de Pago:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.paymentTerms, styles: { fontSize: 7, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
-    }
-
-    if (sectionsBody.length > 0) {
-        autoTable(doc, {
-            startY: finalY + 2,
-            ...justifyHooks,
-            body: sectionsBody,
-            ...justifyHooks,
-            theme: 'plain',
-            styles: { overflow: 'linebreak', textColor: [0,0,0] },
-            margin: { top: topMargin, left: pageMargin, right: pageMargin, bottom: bottomMargin },
-            didDrawPage: (data) => {
-                if(data.pageNumber > lastDrawnPage) {
-                    drawHeader();
-                    lastDrawnPage = data.pageNumber;
-                }
-            },
-        });
-        finalY = (doc as any).lastAutoTable.finalY;
-    }
-    
-    const signatureBlockHeight = 25;
-    const footerHeight = 20;
-
-    if (finalY + signatureBlockHeight > pageHeight - footerHeight) {
-        doc.addPage();
-        drawHeader();
-        finalY = topMargin;
-    }
-
-    const signatureY = finalY + 15;
-    doc.setDrawColor(150, 150, 150);
-    doc.line(70, signatureY, 140, signatureY);
-    doc.setFontSize(9).setFont("helvetica", 'normal').setTextColor(0);
-    doc.text("FIRMA DE ACEPTACIÓN", 105, signatureY + 5, { align: 'center' });
-    
-    const totalPages = (doc as any).internal.getNumberOfPages();
-    for (let i = 1; i <= totalPages; i++) {
-        doc.setPage(i);
-        doc.setFontSize(7).setTextColor(0);
-        doc.text("GRACIAS POR SU PREFERENCIA.", pageMargin, pageHeight - 15);
-        doc.text(`PÁGINA ${i} DE ${totalPages}`, pageWidth - pageMargin, pageHeight - 15, { align: 'right' });
-    }
-    
-    doc.save(`${quoteId}.pdf`);
-}
-
-const downloadQuoteExcel = (quote: Quote) => {
-    const quoteId = quote.quoteNumber;
-    
-    const itemsHeader = ["Descripción", "Unidad", "Cantidad", "Precio Unitario", "Importe"];
-    const itemsData = quote.items.map(item => [
-      item.description,
-      item.unidad || 'PZA',
-      item.quantity,
-      item.price,
-      (item.quantity || 0) * (item.price || 0)
-    ]);
-
-    const ws = XLSX.utils.aoa_to_sheet([itemsHeader]);
-    XLSX.utils.sheet_add_json(ws, itemsData, {origin: -1, skipHeader: true});
-
-    const subtotal = quote.subtotal ?? quote.items.reduce((sum, item) => sum + (item.quantity || 0) * (item.price || 0), 0);
-    const ivaPercentage = quote.iva ?? 16;
-    const ivaAmount = subtotal * (ivaPercentage / 100);
-    const total = quote.total ?? subtotal + ivaAmount;
-
-    const totalsData = [
-        [], 
-        ["", "", "", "Subtotal", subtotal],
-        ["", "", "", `IVA (${ivaPercentage}%)`, ivaAmount],
-        ["", "", "", "Total", total],
-    ];
-
-    XLSX.utils.sheet_add_aoa(ws, totalsData, {origin: -1});
-
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Cotizacion");
-    XLSX.writeFile(wb, `${quoteId}.xlsx`);
 };
 
 export function ProjectManager() {
@@ -599,7 +290,7 @@ export function ProjectManager() {
   const handleSaveAndLinkQuote = useCallback(async (quoteData: any) => {
     if (!linkingProject || !user) return;
     try {
-        const newQuoteId = await runTransaction(db, async (transaction) => {
+        const created = await runTransaction(db, async (transaction) => {
             const userDocRef = doc(db, "users", user.uid);
             const userDoc = await transaction.get(userDocRef);
             if (!userDoc.exists()) throw new Error("User profile not found");
@@ -607,19 +298,24 @@ export function ProjectManager() {
             const userData = userDoc.data();
             const newCounter = (userData.quoteCounter || 0) + 1;
             const userCode = userData.userCode || '00';
-            const newQuoteNumber = `C${userCode}-${String(newCounter).padStart(4, '0')}`;
+            const newQuoteNumber = generateVersionedFolio({
+                prefix: "C",
+                userCode,
+                sequence: newCounter,
+                date: quoteData.date,
+            });
 
             transaction.update(userDocRef, { quoteCounter: newCounter });
 
             const newQuoteRef = doc(collection(db, "quotes"));
             transaction.set(newQuoteRef, { ...quoteData, quoteNumber: newQuoteNumber, userId: user.uid });
-            return newQuoteRef.id;
+            return { id: newQuoteRef.id, quoteNumber: newQuoteNumber };
         });
 
         const projectDoc = doc(db, "projects", linkingProject.id);
-        await updateDoc(projectDoc, { quoteId: newQuoteId });
+        await updateDoc(projectDoc, { quoteId: created.id });
 
-        toast({ title: "Cotización Creada y Vinculada", description: "La nueva cotización se ha vinculado al proyecto." });
+        toast({ title: "Cotización Creada y Vinculada", description: `La cotización ${created.quoteNumber} se ha vinculado al proyecto.` });
 
     } catch (error) {
         console.error("Error creating and linking quote:", error);
@@ -707,7 +403,15 @@ export function ProjectManager() {
               <div className="flex items-center gap-1 whitespace-nowrap">
                 <Popover open={open} onOpenChange={setOpen}>
                   <PopoverTrigger asChild>
-                    <Button variant="outline" role="combobox" aria-expanded={open} className="w-[150px] justify-between">
+                    <Button
+                      variant="outline"
+                      role="combobox"
+                      aria-expanded={open}
+                      className={cn(
+                        "min-w-[158px] w-auto px-2.5 justify-between",
+                        currentQuote && "font-mono text-xs font-semibold"
+                      )}
+                    >
                       {currentQuote 
                           ? currentQuote.quoteNumber
                           : "Asignar..."
@@ -797,10 +501,15 @@ export function ProjectManager() {
                 Fecha Prog. <ArrowUpDown className="ml-2 h-4 w-4" />
             </Button>
         ),
+        sortingFn: (rowA, rowB) => {
+            const ta = rowA.original.programmedDate ? new Date(rowA.original.programmedDate.replace(/-/g, '/')).getTime() : 0;
+            const tb = rowB.original.programmedDate ? new Date(rowB.original.programmedDate.replace(/-/g, '/')).getTime() : 0;
+            return ta - tb;
+        },
         cell: ({row}) => {
             if (!row.original.programmedDate) return 'N/A';
             const localDate = new Date(row.original.programmedDate.replace(/-/g, '\/'));
-            return localDate.toLocaleDateString('es-MX', {timeZone: 'UTC'});
+            return <span className="whitespace-nowrap text-xs">{localDate.toLocaleDateString('es-MX', {timeZone: 'UTC'})}</span>;
         } 
       },
       { accessorKey: "priority", header: "Prioridad", cell: ({row}) => {
@@ -818,10 +527,15 @@ export function ProjectManager() {
                 Creado <ArrowUpDown className="ml-2 h-4 w-4" />
             </Button>
         ),
+        sortingFn: (rowA, rowB) => {
+            const ta = rowA.original.createdAt?.toMillis?.() ?? (rowA.original.createdAt?.toDate ? rowA.original.createdAt.toDate().getTime() : 0);
+            const tb = rowB.original.createdAt?.toMillis?.() ?? (rowB.original.createdAt?.toDate ? rowB.original.createdAt.toDate().getTime() : 0);
+            return ta - tb;
+        },
         cell: ({row}) => {
             if (!row.original.createdAt) return 'N/A';
             const localDate = new Date(row.original.createdAt.toDate());
-            return localDate.toLocaleDateString('es-MX');
+            return <span className="whitespace-nowrap text-xs">{localDate.toLocaleDateString('es-MX')}</span>;
         } 
       },
       { id: "actions",
@@ -878,6 +592,14 @@ export function ProjectManager() {
     getSortedRowModel: getSortedRowModel(),
     onSortingChange: setSorting,
     onColumnFiltersChange: setColumnFilters,
+    globalFilterFn: (row, _columnId, filterValue) => {
+      const search = String(filterValue || "").toLowerCase().trim();
+      if (!search) return true;
+      const p = row.original;
+      const linkedQ = p.quoteId ? quotes.find((q) => q.id === p.quoteId) : null;
+      const haystack = `${p.client || ""} ${p.description || ""} ${p.responsible || ""} ${p.status || ""} ${p.priority || ""} ${linkedQ?.quoteNumber || ""}`.toLowerCase();
+      return search.split(/\s+/).filter(Boolean).every((term) => haystack.includes(term));
+    },
     initialState: {
         pagination: {
             pageSize: 10,

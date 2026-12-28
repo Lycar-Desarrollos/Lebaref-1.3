@@ -54,6 +54,7 @@ import { PurchaseOrderForm } from "@/components/forms/purchase-order-form";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { getAutoTableJustifyHooks, type PdfTextAlign, type PdfFontStyle } from "@/lib/pdf-text-utils";
+import { compareLebarefFolios } from "@/lib/folio-utils";
 import * as XLSX from "xlsx";
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, runTransaction, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
@@ -117,7 +118,7 @@ export const generatePurchaseOrderPDFDoc = (po: Partial<PurchaseOrder> & { items
     const poNumber = po.purchaseOrderNumber || "OC-BORRADOR";
 
     // Header
-    doc.addImage(LOGO_BASE64, 'PNG', pageMargin, 12, 26.6, 15);
+    doc.addImage(LOGO_BASE64, 'PNG', pageMargin, 12, 26.6, 15, 'lebaref_logo', 'FAST');
     
     doc.setFont("helvetica", "bold").setFontSize(14).setTextColor(0, 0, 0);
     doc.text("ORDEN DE COMPRA", pageWidth - pageMargin, 20, { align: 'right' });
@@ -487,9 +488,16 @@ export function PurchaseOrderManager() {
                 ID <ArrowUpDown className="ml-2 h-4 w-4" />
             </Button>
         ),
-        cell: ({ row }) => {
-          return row.original.purchaseOrderNumber || 'N/A';
-        }
+        sortingFn: (rowA, rowB) =>
+          compareLebarefFolios(
+            rowA.original.purchaseOrderNumber,
+            rowB.original.purchaseOrderNumber
+          ),
+        cell: ({ row }) => (
+          <span className="font-mono text-xs font-semibold text-foreground whitespace-nowrap">
+            {row.original.purchaseOrderNumber || 'N/A'}
+          </span>
+        ),
       },
       { accessorKey: "supplierName", header: "Proveedor" },
       { 
@@ -499,17 +507,34 @@ export function PurchaseOrderManager() {
                 Fecha <ArrowUpDown className="ml-2 h-4 w-4" />
             </Button>
         ),
+        sortingFn: (rowA, rowB) => {
+            const ta = rowA.original.date ? new Date(rowA.original.date.replace(/-/g, '/')).getTime() : 0;
+            const tb = rowB.original.date ? new Date(rowB.original.date.replace(/-/g, '/')).getTime() : 0;
+            return ta - tb;
+        },
         cell: ({ row }) => {
             const date = row.original.date;
             if (!date) return 'N/A';
             const localDate = new Date(date.replace(/-/g, '\/'));
-            return localDate.toLocaleDateString('es-MX', {timeZone: 'UTC'});
+            return (
+              <span className="whitespace-nowrap text-xs">
+                {localDate.toLocaleDateString('es-MX', {timeZone: 'UTC'})}
+              </span>
+            );
         } 
       },
       {
         accessorKey: "total",
-        header: "Total",
-        cell: ({ row }) => `$${row.original.total.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+        header: ({ column }) => (
+            <Button variant="ghost" onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}>
+                Total <ArrowUpDown className="ml-2 h-4 w-4" />
+            </Button>
+        ),
+        cell: ({ row }) => (
+          <span className="font-semibold whitespace-nowrap tabular-nums">
+            ${(row.original.total || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </span>
+        ),
       },
       { accessorKey: "status", header: "Estado", cell: ({row}) => <Badge>{row.original.status}</Badge> },
       {
