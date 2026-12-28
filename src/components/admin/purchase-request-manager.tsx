@@ -115,11 +115,9 @@ import {
   validarSolicitud,
   parsearCsvRetornoEstatus,
   ejemploCsvRetornoEstatus,
-  generarPdfResumenFlujoComprasDoc,
   type DatosSolicitudForm,
   type Errores,
 } from "@/lib/solicitudes-contrato";
-import { PdfPreviewDialog } from "@/components/ui/pdf-preview-dialog";
 import {
   actualizarArticulo,
   aprobarSolicitud,
@@ -3708,7 +3706,6 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
   const { toast } = useToast();
   const [vistaActual, setVistaActual] = useState<"bandejas" | "nueva" | "editar" | "detalle">("bandejas");
   const [folioSeleccionado, setFolioSeleccionado] = useState<string | null>(null);
-  const [isGuidePdfOpen, setIsGuidePdfOpen] = useState(false);
   const configAprobGlobal = useConfigAprobaciones();
   const bloqueadoFinDeSemana =
     (configAprobGlobal?.config.bloquearFinDeSemana !== false) && esFinDeSemana();
@@ -3903,15 +3900,6 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
 
         <div id="tour-acciones-guia" className="flex flex-wrap items-center gap-2">
           <Button
-            type="button"
-            variant="outline"
-            onClick={() => setIsGuidePdfOpen(true)}
-            className="gap-2 border-blue-300 text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-400"
-          >
-            <FileText className="h-4 w-4" />
-            Resumen y Flujo (PDF)
-          </Button>
-          <Button
             id="tour-btn-nueva-solicitud"
             disabled={bloqueadoFinDeSemana}
             onClick={() => {
@@ -3946,14 +3934,6 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
           </span>
         </div>
       )}
-
-      <PdfPreviewDialog
-        isOpen={isGuidePdfOpen}
-        onOpenChange={setIsGuidePdfOpen}
-        title="Resumen Ejecutivo y Arquitectura de Ingeniería — Portal de Compras LEBAREF"
-        fileName="Resumen_Ejecutivo_e_Ingenieria_Portal_Compras_LEBAREF.pdf"
-        generateDoc={() => generarPdfResumenFlujoComprasDoc()}
-      />
 
       <Tabs value={tabActiva} onValueChange={setTabActiva} className="space-y-4">
         {mode === "config" && (
