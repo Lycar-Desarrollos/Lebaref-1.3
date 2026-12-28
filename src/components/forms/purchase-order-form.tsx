@@ -24,9 +24,13 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useState, useMemo } from "react";
-import { Loader2, PlusCircle, Trash2, Check, ChevronsUpDown } from "lucide-react";
+import { Loader2, PlusCircle, Trash2, Check, ChevronsUpDown, Eye } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose, DialogDescription } from "@/components/ui/dialog";
-import type { PurchaseOrder } from "@/components/admin/purchase-order-manager";
+import { GeneralDocumentToolbar, getTextAlignClass, getFontStyleClass, type ActiveTextFieldTarget } from "@/components/ui/document-text-toolbar";
+import { PdfPreviewDialog } from "@/components/ui/pdf-preview-dialog";
+import { formatStandardDocumentText, type PdfTextAlign, type PdfFontStyle } from "@/lib/pdf-text-utils";
+import { generatePurchaseOrderPDFDoc, type PurchaseOrder } from "@/components/admin/purchase-order-manager";
+import { useToast } from "@/hooks/use-toast";
 import { collection, onSnapshot } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
@@ -46,6 +50,8 @@ const poItemSchema = z.object({
   unit: z.string().optional(),
   quantity: z.coerce.number().min(1, "La cantidad debe ser al menos 1."),
   price: z.coerce.number().min(0, "El precio no puede ser negativo."),
+  textAlign: z.enum(["justify", "left", "center", "right"]).optional(),
+  fontStyle: z.enum(["normal", "bold", "italic", "bolditalic"]).optional(),
 });
 
 const poFormSchema = z.object({
@@ -61,6 +67,8 @@ const poFormSchema = z.object({
   diasCredito: z.string().optional(),
   paymentDueDate: z.string().optional(),
   observations: z.string().optional(),
+  observationsAlign: z.enum(["justify", "left", "center", "right"]).optional(),
+  observationsFontStyle: z.enum(["normal", "bold", "italic", "bolditalic"]).optional(),
   discountPercentage: z.coerce.number().min(0).max(100).optional(),
   iva: z.coerce.number().min(0, "El IVA no puede ser negativo.").default(16),
 });
@@ -103,6 +111,8 @@ const defaultValues: POFormValues = {
   tipoPago: "",
   diasCredito: "",
   observations: "",
+  observationsAlign: "justify",
+  observationsFontStyle: "normal",
   discountPercentage: 0,
 };
 
@@ -113,6 +123,15 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSupplierComboboxOpen, setIsSupplierComboboxOpen] = useState(false);
   const [isItemComboboxOpen, setIsItemComboboxOpen] = useState(false);
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [globalAlign, setGlobalAlign] = useState<PdfTextAlign>("justify");
+  const [globalFontStyle, setGlobalFontStyle] = useState<PdfFontStyle>("normal");
+  const [activeField, setActiveField] = useState<
+    | { type: "item"; index: number }
+    | { type: "observations" }
+    | null
+  >(null);
+  const { toast } = useToast();
   const isAdmin = userRole === 'admin';
 
   useEffect(() => {
@@ -199,7 +218,18 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
 
   const onSubmit = async (data: POFormValues) => {
     setIsSubmitting(true);
-    await onSave({ ...data, subtotal, total });
+    const normalizedData = {
+      ...data,
+      observations: data.observations ? formatStandardDocumentText(data.observations) : data.observations,
+      observationsAlign: data.observationsAlign || "justify",
+      items: (data.items || []).map((it) => ({
+        ...it,
+        description: formatStandardDocumentText(it.description || ""),
+        textAlign: it.textAlign || "justify",
+        fontStyle: it.fontStyle || "normal",
+      })),
+    };
+    await onSave({ ...normalizedData, subtotal, total });
     setIsSubmitting(false);
     onOpenChange(false);
   };
@@ -235,12 +265,103 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
     });
   }, [quotes, user, userRole]);
 
+  const watchedObservations = form.watch("observations");
+  const watchedObservationsAlign = (form.watch("observationsAlign") as PdfTextAlign) || "justify";
+  const watchedObservationsFontStyle = (form.watch("observationsFontStyle") as PdfFontStyle) || "normal";
+
+  const activeTarget: ActiveTextFieldTarget | null = (() => {
+    if (!activeField) return null;
+    if (activeField.type === "item") {
+      const idx = activeField.index;
+      const it = items?.[idx];
+      if (!it) return null;
+      return {
+        id: `item-${idx}`,
+        label: `Partida #${idx + 1}`,
+        getValue: () => it.description || "",
+        setValue: (val) => form.setValue(`items.${idx}.description`, val, { shouldDirty: true }),
+        getAlign: () => (it.textAlign as PdfTextAlign) || "justify",
+        setAlign: (al) => form.setValue(`items.${idx}.textAlign`, al, { shouldDirty: true }),
+        getFontStyle: () => (it.fontStyle as PdfFontStyle) || "normal",
+        setFontStyle: (st) => form.setValue(`items.${idx}.fontStyle`, st, { shouldDirty: true }),
+      };
+    }
+    if (activeField.type === "observations") {
+      return {
+        id: "observations",
+        label: "Observaciones / Instrucciones",
+        getValue: () => watchedObservations || "",
+        setValue: (val) => form.setValue("observations", val, { shouldDirty: true }),
+        getAlign: () => watchedObservationsAlign,
+        setAlign: (al) => form.setValue("observationsAlign", al, { shouldDirty: true }),
+        getFontStyle: () => watchedObservationsFontStyle,
+        setFontStyle: (st) => form.setValue("observationsFontStyle", st, { shouldDirty: true }),
+      };
+    }
+    return null;
+  })();
+
+  const handleGlobalAlignChange = (newAlign: PdfTextAlign) => {
+    setGlobalAlign(newAlign);
+    const currentItems = form.getValues("items") || [];
+    form.setValue(
+      "items",
+      currentItems.map((it) => ({ ...it, textAlign: newAlign })),
+      { shouldDirty: true }
+    );
+    form.setValue("observationsAlign", newAlign, { shouldDirty: true });
+  };
+
+  const handleGlobalFontStyleChange = (newStyle: PdfFontStyle) => {
+    setGlobalFontStyle(newStyle);
+    const currentItems = form.getValues("items") || [];
+    form.setValue(
+      "items",
+      currentItems.map((it) => ({ ...it, fontStyle: newStyle })),
+      { shouldDirty: true }
+    );
+    form.setValue("observationsFontStyle", newStyle, { shouldDirty: true });
+  };
+
+  const handleFormatAllStandard = () => {
+    setGlobalAlign("justify");
+    const currentItems = form.getValues("items") || [];
+    form.setValue(
+      "items",
+      currentItems.map((it) => ({
+        ...it,
+        description: formatStandardDocumentText(it.description || ""),
+        textAlign: "justify" as const,
+      })),
+      { shouldDirty: true }
+    );
+    const obs = form.getValues("observations");
+    if (obs) form.setValue("observations", formatStandardDocumentText(obs), { shouldDirty: true });
+    form.setValue("observationsAlign", "justify", { shouldDirty: true });
+    toast({
+      title: "Formato Estándar Aplicado",
+      description: "Todas las partidas y observaciones de la OC han sido acomodadas y justificadas.",
+    });
+  };
+
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-4xl p-0">
-        <DialogHeader className="p-6 pb-0">
-          <DialogTitle>{purchaseOrder?.id ? `Editar Orden de Compra #${purchaseOrder.purchaseOrderNumber}` : "Crear Orden de Compra"}</DialogTitle>
-          <DialogDescription>Complete los detalles para generar la orden de compra.</DialogDescription>
+        <DialogHeader className="p-6 pb-0 flex flex-row items-start justify-between gap-4 pr-12">
+          <div>
+            <DialogTitle>{purchaseOrder?.id ? `Editar Orden de Compra #${purchaseOrder.purchaseOrderNumber}` : "Crear Orden de Compra"}</DialogTitle>
+            <DialogDescription>Complete los detalles para generar la orden de compra.</DialogDescription>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="gap-1.5 border-blue-300 text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-400 shrink-0"
+            onClick={() => setIsPreviewOpen(true)}
+          >
+            <Eye className="h-4 w-4" />
+            Vista Previa del Documento (PDF)
+          </Button>
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="flex flex-col">
@@ -326,18 +447,55 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
                     />
               </div>
 
+              {/* Barra General de Formato y Acomodo del Documento (Fija arriba al desplazarse) */}
+              <GeneralDocumentToolbar
+                activeTarget={activeTarget}
+                onClearActiveTarget={() => setActiveField(null)}
+                globalAlign={globalAlign}
+                onGlobalAlignChange={handleGlobalAlignChange}
+                globalFontStyle={globalFontStyle}
+                onGlobalFontStyleChange={handleGlobalFontStyleChange}
+                onFormatAllStandard={handleFormatAllStandard}
+              />
+
               <div className="border p-4 rounded-lg">
-                <h3 className="text-lg font-medium mb-4">Items</h3>
+                <div className="mb-4">
+                  <h3 className="text-lg font-medium">Partidas de la Orden de Compra</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Haz clic en cualquier partida y usa la <strong>Barra General de Formato</strong> superior para cambiar su alineación, viñetas o acomodo.
+                  </p>
+                </div>
                 <div className="space-y-3">
-                    {fields.map((field, index) => (
-                        <div key={field.id} className="flex items-end gap-2">
-                            <FormField name={`items.${index}.description`} control={form.control} render={({ field }) => (<FormItem className="flex-grow"><FormLabel className="text-xs">Descripción</FormLabel><FormControl><Input {...field} /></FormControl></FormItem>)} />
-                            <FormField name={`items.${index}.unit`} control={form.control} render={({ field }) => (<FormItem className="w-20"><FormLabel className="text-xs">Unidad</FormLabel><FormControl><Input placeholder="PZA" {...field} /></FormControl></FormItem>)} />
-                             <FormField name={`items.${index}.quantity`} control={form.control} render={({ field }) => (<FormItem className="w-24"><FormLabel className="text-xs">Cant.</FormLabel><FormControl><Input type="number" {...field} /></FormControl></FormItem>)} />
-                             <FormField name={`items.${index}.price`} control={form.control} render={({ field }) => (<FormItem className="w-32"><FormLabel className="text-xs">Precio</FormLabel><FormControl><Input type="number" step="0.01" {...field} /></FormControl></FormItem>)} />
-                            <Button type="button" variant="destructive" size="icon" onClick={() => remove(index)}><Trash2 className="h-4 w-4" /></Button>
+                    {fields.map((field, index) => {
+                        const watchedItem = form.watch(`items.${index}`);
+                        const isFocused = activeField?.type === "item" && activeField.index === index;
+                        return (
+                        <div key={field.id} className="flex items-start gap-2 rounded-lg border bg-card p-2.5">
+                            <FormField name={`items.${index}.description`} control={form.control} render={({ field }) => (
+                              <FormItem className="flex-grow min-w-0">
+                                <FormLabel className="text-xs">Descripción #{index + 1}</FormLabel>
+                                <FormControl>
+                                  <Textarea
+                                    placeholder="Descripción detallada del artículo o material..."
+                                    onFocus={() => setActiveField({ type: "item", index })}
+                                    className={cn(
+                                      "min-h-[48px] resize-y py-1.5 leading-relaxed transition-shadow",
+                                      isFocused && "ring-2 ring-blue-500/40 border-blue-400",
+                                      getTextAlignClass((watchedItem?.textAlign as PdfTextAlign) || "justify"),
+                                      getFontStyleClass((watchedItem?.fontStyle as PdfFontStyle) || "normal")
+                                    )}
+                                    {...field}
+                                  />
+                                </FormControl>
+                              </FormItem>
+                            )} />
+                            <FormField name={`items.${index}.unit`} control={form.control} render={({ field }) => (<FormItem className="w-20 shrink-0"><FormLabel className="text-xs">Unidad</FormLabel><FormControl><Input placeholder="PZA" {...field} /></FormControl></FormItem>)} />
+                            <FormField name={`items.${index}.quantity`} control={form.control} render={({ field }) => (<FormItem className="w-24 shrink-0"><FormLabel className="text-xs">Cant.</FormLabel><FormControl><Input type="number" {...field} /></FormControl></FormItem>)} />
+                            <FormField name={`items.${index}.price`} control={form.control} render={({ field }) => (<FormItem className="w-32 shrink-0"><FormLabel className="text-xs">Precio</FormLabel><FormControl><Input type="number" step="0.01" {...field} /></FormControl></FormItem>)} />
+                            <Button type="button" variant="destructive" size="icon" className="mt-6 shrink-0" onClick={() => remove(index)}><Trash2 className="h-4 w-4" /></Button>
                         </div>
-                    ))}
+                        );
+                    })}
                 </div>
                  <div className="flex items-center gap-4 mt-4 pt-4 border-t">
                     <Popover open={isItemComboboxOpen} onOpenChange={setIsItemComboboxOpen}>
@@ -357,9 +515,27 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
               </div>
             
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <FormField name="observations" control={form.control} render={({ field }) => (
-                    <FormItem><FormLabel>Observaciones / Instrucciones</FormLabel><FormControl><Textarea className="min-h-[100px]" {...field} /></FormControl><FormMessage /></FormItem>
-                )} />
+                <FormField name="observations" control={form.control} render={({ field }) => {
+                    const isObsFocused = activeField?.type === "observations";
+                    return (
+                    <FormItem>
+                      <FormLabel>Observaciones / Instrucciones</FormLabel>
+                      <FormControl>
+                        <Textarea
+                          onFocus={() => setActiveField({ type: "observations" })}
+                          className={cn(
+                            "min-h-[100px] leading-relaxed transition-shadow",
+                            isObsFocused && "ring-2 ring-blue-500/40 border-blue-400",
+                            getTextAlignClass(watchedObservationsAlign),
+                            getFontStyleClass(watchedObservationsFontStyle)
+                          )}
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                    );
+                }} />
                 
                 <div className="flex flex-col justify-between p-4 bg-muted/50 rounded-lg">
                     <div className="space-y-2">
@@ -385,15 +561,69 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
               </div>
             </div>
 
-            <DialogFooter className="p-6 bg-muted/30 border-t mt-6">
-                <DialogClose asChild><Button type="button" variant="ghost">Cancelar</Button></DialogClose>
-              <Button type="submit" disabled={isSubmitting}>
-                {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Guardar Orden de Compra
+            <DialogFooter className="p-6 bg-muted/30 border-t mt-6 flex flex-wrap items-center justify-between gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="gap-1.5 border-blue-300 text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-400 mr-auto"
+                onClick={() => setIsPreviewOpen(true)}
+              >
+                <Eye className="h-4 w-4" />
+                Vista Previa del Documento (PDF)
               </Button>
+              <div className="flex items-center gap-2">
+                <DialogClose asChild><Button type="button" variant="ghost">Cancelar</Button></DialogClose>
+                <Button type="submit" disabled={isSubmitting}>
+                  {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  Guardar Orden de Compra
+                </Button>
+              </div>
             </DialogFooter>
           </form>
         </Form>
+
+        <PdfPreviewDialog
+          isOpen={isPreviewOpen}
+          onOpenChange={setIsPreviewOpen}
+          title={`Vista Previa — Orden de Compra ${purchaseOrder?.purchaseOrderNumber || "Borrador"}`}
+          fileName={`${purchaseOrder?.purchaseOrderNumber || "BORRADOR-OC"}.pdf`}
+          generateDoc={() => {
+            const vals = form.getValues();
+            return generatePurchaseOrderPDFDoc(
+              {
+                id: purchaseOrder?.id || "preview",
+                purchaseOrderNumber: purchaseOrder?.purchaseOrderNumber || "OC-VISTA-PREVIA",
+                userId: purchaseOrder?.userId || user?.uid || "",
+                supplierId: vals.supplierId || "",
+                supplierName: vals.supplierName || "PROVEEDOR DE EJEMPLO",
+                supplierDetails: vals.supplierDetails || "",
+                billToDetails: vals.billToDetails || billToDefault,
+                date: vals.date || formatDate(new Date()),
+                paymentDueDate: vals.paymentDueDate || formatDate(new Date()),
+                status: vals.status || "Borrador",
+                quoteId: vals.quoteId || "",
+                tipoPago: vals.tipoPago || "",
+                diasCredito: vals.diasCredito || "",
+                items: (vals.items || []).map((it) => ({
+                  description: it.description || "",
+                  unit: it.unit || "PZA",
+                  quantity: Number(it.quantity) || 1,
+                  price: Number(it.price) || 0,
+                  textAlign: it.textAlign || "justify",
+                  fontStyle: it.fontStyle || "normal",
+                })),
+                observations: vals.observations || "",
+                observationsAlign: vals.observationsAlign || "justify",
+                observationsFontStyle: vals.observationsFontStyle || "normal",
+                discountPercentage: Number(vals.discountPercentage) || 0,
+                iva: Number(vals.iva) ?? 16,
+                subtotal,
+                total,
+              },
+              quotes
+            );
+          }}
+        />
       </DialogContent>
     </Dialog>
   );

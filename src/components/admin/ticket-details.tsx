@@ -15,6 +15,7 @@ import { doc, updateDoc } from "firebase/firestore";
 import { Download, ChevronDown } from "lucide-react";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { getAutoTableJustifyHooks } from "@/lib/pdf-text-utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { errorEmitter } from "@/lib/error-emitter";
 import { FirestorePermissionError } from "@/lib/errors";
@@ -53,11 +54,14 @@ const downloadServiceOrderPDF = async (ticket: Ticket) => {
       margin: { bottom: bottomMargin }
     });
 
+    const justifyHooks = getAutoTableJustifyHooks(doc);
+
     autoTable(doc, {
         startY: (doc as any).lastAutoTable.finalY + 5,
+        ...justifyHooks,
         body: [
             [{ content: 'Descripción del Problema / Necesidad:', styles: { fontStyle: 'bold' }}],
-            [{ content: ticket.description }]
+            [{ content: ticket.description, styles: { halign: 'justify' } }]
         ],
         theme: 'grid',
         styles: { fontSize: 8, overflow: 'linebreak' },

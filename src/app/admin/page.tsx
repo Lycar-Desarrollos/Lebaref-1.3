@@ -403,8 +403,16 @@ export default function AdminDashboardPage() {
         return;
       }
       
-      const userProfile = profileDoc.data() as UserProfile;
+      const userProfile = profileDoc.data() as UserProfile & { permissions?: Record<string, boolean> };
       const is_admin = userProfile.role === 'admin';
+      const perms = userProfile.permissions || {};
+
+      const canListQuotes =
+        is_admin ||
+        Boolean(perms.quotes || perms.projects || perms.reports || perms.accounts_receivable);
+      const canListPurchaseOrders =
+        is_admin ||
+        Boolean(perms.purchase_orders || perms.projects || perms.reports);
 
       if (userProfile.preferences) {
         setUserPrefs(userProfile.preferences);
@@ -420,44 +428,54 @@ export default function AdminDashboardPage() {
           setInProgressProjects(projectsData);
           setIsLoading(false);
       }, (error) => {
-          console.error("Firestore error fetching projects. This might be due to a missing composite index.", error);
-          errorEmitter.emit('permission-error', new FirestorePermissionError({ path: 'projects', operation: 'list' }));
+          console.warn("Aviso al cargar proyectos en progreso:", error.message);
+          setInProgressProjects([]);
           setIsLoading(false);
       }));
 
-      const quotesStatsQuery = is_admin 
-        ? query(collection(db, "quotes"))
-        : query(collection(db, "quotes"), where("userId", "==", user.uid));
-        
       const projectsStatsQuery = is_admin
         ? query(collection(db, "projects"))
         : query(collection(db, "projects"), where("userId", "==", user.uid));
-        
-      const purchaseOrdersStatsQuery = is_admin
-        ? query(collection(db, "purchase_orders"))
-        : query(collection(db, "purchase_orders"), where("userId", "==", user.uid));
 
-      dataListenersUnsubs.push(onSnapshot(quotesStatsQuery, (snapshot) => {
-        const quotesData = snapshot.docs.map(doc => doc.data());
-        const pendingQuotes = quotesData.filter(q => q.status === 'Enviada' || q.status === 'Borrador').length;
-        setStats(prev => ({ ...prev, quotes: quotesData.length, pendingQuotes }));
-        const fullQuotesData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data()} as Quote));
-        setQuotes(fullQuotesData);
-      }, () => {
-          errorEmitter.emit('permission-error', new FirestorePermissionError({ path: "quotes", operation: 'list' }));
-      }));
+      if (canListQuotes) {
+        const quotesStatsQuery = is_admin
+          ? query(collection(db, "quotes"))
+          : query(collection(db, "quotes"), where("userId", "==", user.uid));
+
+        dataListenersUnsubs.push(onSnapshot(quotesStatsQuery, (snapshot) => {
+          const quotesData = snapshot.docs.map(doc => doc.data());
+          const pendingQuotes = quotesData.filter(q => q.status === 'Enviada' || q.status === 'Borrador').length;
+          setStats(prev => ({ ...prev, quotes: quotesData.length, pendingQuotes }));
+          const fullQuotesData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data()} as Quote));
+          setQuotes(fullQuotesData);
+        }, () => {
+          setQuotes([]);
+          setStats(prev => ({ ...prev, quotes: 0, pendingQuotes: 0 }));
+        }));
+      } else {
+        setQuotes([]);
+        setStats(prev => ({ ...prev, quotes: 0, pendingQuotes: 0 }));
+      }
 
       dataListenersUnsubs.push(onSnapshot(projectsStatsQuery, (snapshot) => {
           setStats(prev => ({ ...prev, projects: snapshot.size }));
       }, () => {
-          errorEmitter.emit('permission-error', new FirestorePermissionError({ path: "projects", operation: 'list' }));
+          setStats(prev => ({ ...prev, projects: 0 }));
       }));
-      
-      dataListenersUnsubs.push(onSnapshot(purchaseOrdersStatsQuery, (snapshot) => {
-          setStats(prev => ({ ...prev, purchaseOrders: snapshot.size }));
-      }, () => {
-          errorEmitter.emit('permission-error', new FirestorePermissionError({ path: "purchase_orders", operation: 'list' }));
-      }));
+
+      if (canListPurchaseOrders) {
+        const purchaseOrdersStatsQuery = is_admin
+          ? query(collection(db, "purchase_orders"))
+          : query(collection(db, "purchase_orders"), where("userId", "==", user.uid));
+
+        dataListenersUnsubs.push(onSnapshot(purchaseOrdersStatsQuery, (snapshot) => {
+            setStats(prev => ({ ...prev, purchaseOrders: snapshot.size }));
+        }, () => {
+            setStats(prev => ({ ...prev, purchaseOrders: 0 }));
+        }));
+      } else {
+        setStats(prev => ({ ...prev, purchaseOrders: 0 }));
+      }
 
     }, (error) => {
       errorEmitter.emit('permission-error', new FirestorePermissionError({ path: `users/${user.uid}`, operation: 'get' }));

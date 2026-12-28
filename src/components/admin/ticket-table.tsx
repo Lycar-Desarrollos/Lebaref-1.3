@@ -65,6 +65,7 @@ import { cn } from "@/lib/utils"
 import { useToast } from "@/hooks/use-toast"
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { getAutoTableJustifyHooks } from "@/lib/pdf-text-utils";
 import { useRouter } from "next/navigation";
 import {
   AlertDialog,
@@ -133,11 +134,14 @@ const downloadServiceOrderPDF = async (ticket: Ticket) => {
       margin: { bottom: bottomMargin }
     });
 
+    const justifyHooks = getAutoTableJustifyHooks(doc);
+
     autoTable(doc, {
         startY: (doc as any).lastAutoTable.finalY + 5,
+        ...justifyHooks,
         body: [
             [{ content: 'Descripción del Problema / Necesidad:', styles: { fontStyle: 'bold' }}],
-            [{ content: ticket.description }]
+            [{ content: ticket.description, styles: { halign: 'justify' } }]
         ],
         theme: 'grid',
         styles: { fontSize: 9, overflow: 'linebreak' },

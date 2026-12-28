@@ -83,6 +83,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { QuoteForm } from "../forms/quote-form";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { getAutoTableJustifyHooks } from "@/lib/pdf-text-utils";
 import type { Client } from "./client-manager";
 import * as XLSX from "xlsx";
 import { User } from "firebase/auth";
@@ -205,9 +206,11 @@ const downloadQuotePDF = async (quote: Quote) => {
     });
     
     let finalY = (doc as any).lastAutoTable.finalY;
+    const justifyHooks = getAutoTableJustifyHooks(doc);
 
     autoTable(doc, {
         startY: finalY + 2,
+        ...justifyHooks,
         didDrawPage: (data) => {
             if (data.pageNumber > lastDrawnPage) {
                drawHeader();
@@ -222,14 +225,43 @@ const downloadQuotePDF = async (quote: Quote) => {
             { content: 'PRECIO POR UNIDAD', styles: { halign: 'center' } },
             { content: 'TOTAL', styles: { halign: 'center' } }
         ]],
-        body: quote.items.map((item, index) => [
-            { content: index + 1, styles: { halign: 'center' } },
-            { content: item.description, styles: { halign: 'left' } },
-            { content: item.unidad || 'PZA', styles: { halign: 'center' } },
-            { content: (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right' } },
-            { content: `$${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right' } },
-            { content: `$${((item.quantity || 0) * (item.price || 0)).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right' } }
-        ]),
+        body: (() => {
+            const rows: any[] = [];
+            (quote.items || []).forEach((item, index) => {
+                const hasSubItems = item.subItems && item.subItems.length > 0;
+                const itemTotal = hasSubItems
+                    ? item.subItems!.reduce((s, si) => s + (si.quantity || 0) * (si.price || 0), 0)
+                    : (item.quantity || 0) * (item.price || 0);
+                const itemAlign = item.textAlign || 'justify';
+                const itemFontStyle = item.fontStyle && item.fontStyle !== 'normal'
+                    ? item.fontStyle
+                    : (hasSubItems ? 'bold' : 'normal');
+
+                rows.push([
+                    { content: index + 1, styles: { halign: 'center', fontStyle: 'bold' } },
+                    { content: item.description, styles: { halign: itemAlign, fontStyle: itemFontStyle } },
+                    { content: hasSubItems ? '' : (item.unidad || 'PZA'), styles: { halign: 'center' } },
+                    { content: hasSubItems ? '' : (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right' } },
+                    { content: hasSubItems ? '' : `$${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right' } },
+                    { content: `$${itemTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontStyle: 'bold' } }
+                ]);
+
+                if (hasSubItems) {
+                    item.subItems!.forEach((sub, sIdx) => {
+                        const subTotal = (sub.quantity || 0) * (sub.price || 0);
+                        rows.push([
+                            { content: `${index + 1}.${sIdx + 1}`, styles: { halign: 'center', fontSize: 6.5, textColor: [80, 80, 80], fillColor: [248, 250, 255] } },
+                            { content: `  ${sub.description}`, styles: { halign: sub.textAlign || 'justify', fontStyle: sub.fontStyle || 'normal', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [248, 250, 255] } },
+                            { content: sub.unidad || 'PZA', styles: { halign: 'center', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [248, 250, 255] } },
+                            { content: (sub.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [248, 250, 255] } },
+                            { content: `$${(sub.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [248, 250, 255] } },
+                            { content: `$${subTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [248, 250, 255] } },
+                        ]);
+                    });
+                }
+            });
+            return rows;
+        })(),
         theme: 'grid',
         headStyles: { fillColor: [41, 71, 121], textColor: 255, fontStyle: 'bold', fontSize: 7, halign: 'center' },
         bodyStyles: { fontSize: 7, overflow: 'linebreak', textColor: [0,0,0] },
@@ -307,20 +339,21 @@ const downloadQuotePDF = async (quote: Quote) => {
     const sectionsBody: any[] = [];
     if (quote.observations) {
         sectionsBody.push([{ content: 'Comentarios y Diagnóstico:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.observations, styles: { fontSize: 7, cellPadding: {top: 1, bottom: 4} } }]);
+        sectionsBody.push([{ content: quote.observations, styles: { fontSize: 7, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
     }
     if (quote.policies) {
         sectionsBody.push([{ content: 'Garantías:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.policies, styles: { fontSize: 6, cellPadding: {top: 1, bottom: 4} } }]);
+        sectionsBody.push([{ content: quote.policies, styles: { fontSize: 6, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
     }
     if (quote.paymentTerms) {
         sectionsBody.push([{ content: 'Condiciones de Pago:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.paymentTerms, styles: { fontSize: 7, cellPadding: {top: 1, bottom: 4} } }]);
+        sectionsBody.push([{ content: quote.paymentTerms, styles: { fontSize: 7, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
     }
 
     if (sectionsBody.length > 0) {
         autoTable(doc, {
             startY: finalY + 2,
+            ...justifyHooks,
             body: sectionsBody,
             theme: 'plain',
             styles: { overflow: 'linebreak', textColor: [0,0,0] },
