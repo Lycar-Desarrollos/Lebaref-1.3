@@ -83,7 +83,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { QuoteForm } from "../forms/quote-form";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { justifyHooks } from "@/lib/pdf-justify";
+import { getAutoTableJustifyHooks } from "@/lib/pdf-text-utils";
 import type { Client } from "./client-manager";
 import * as XLSX from "xlsx";
 import { User } from "firebase/auth";
@@ -128,6 +128,7 @@ type UserProfile = {
 
 const downloadQuotePDF = async (quote: Quote) => {
     const doc = new jsPDF();
+    const justifyHooks = getAutoTableJustifyHooks(doc);
     const quoteId = quote.quoteNumber;
     const pageHeight = doc.internal.pageSize.height;
     const pageWidth = doc.internal.pageSize.width;
@@ -232,25 +233,31 @@ const downloadQuotePDF = async (quote: Quote) => {
                 const itemTotal = hasSubItems
                     ? item.subItems.reduce((s: number, si: any) => s + (si.quantity || 0) * (si.price || 0), 0)
                     : (item.quantity || 0) * (item.price || 0);
+                const itemAlign = item.textAlign || 'justify';
+                const itemFontStyle = item.fontStyle && item.fontStyle !== 'normal'
+                    ? item.fontStyle
+                    : (hasSubItems ? 'bold' : 'normal');
                 const parentFill: [number, number, number] | undefined = hasSubItems ? [248, 250, 255] : undefined;
+
                 rows.push([
                     { content: index + 1, styles: { halign: 'center', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } },
-                    { content: item.description, styles: { halign: 'justify', fontStyle: hasSubItems ? 'bold' : 'normal', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: item.description, styles: { halign: itemAlign, fontStyle: itemFontStyle, ...(parentFill ? { fillColor: parentFill } : {}) } },
                     { content: hasSubItems ? '' : (item.unidad || 'PZA'), styles: { halign: 'center', ...(parentFill ? { fillColor: parentFill } : {}) } },
                     { content: hasSubItems ? '' : (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
-                    { content: hasSubItems ? '' : `${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
-                    { content: `${itemTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: hasSubItems ? '' : `$${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: `$${itemTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } }
                 ]);
+
                 if (hasSubItems) {
                     item.subItems.forEach((sub: any, sIdx: number) => {
                         const subTotal = (sub.quantity || 0) * (sub.price || 0);
                         rows.push([
                             { content: `${index + 1}.${sIdx + 1}`, styles: { halign: 'center', fontSize: 6.5, textColor: [80, 80, 80], fillColor: [255, 255, 255] } },
-                            { content: `  ${sub.description}`, styles: { halign: 'justify', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
+                            { content: `  ${sub.description}`, styles: { halign: sub.textAlign || 'justify', fontStyle: sub.fontStyle || 'normal', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
                             { content: sub.unidad || 'PZA', styles: { halign: 'center', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
                             { content: (sub.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
-                            { content: `${(sub.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
-                            { content: `${subTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
+                            { content: `$${(sub.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
+                            { content: `$${subTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontSize: 6.5, textColor: [60, 60, 60], fillColor: [255, 255, 255] } },
                         ]);
                     });
                 }
@@ -348,6 +355,7 @@ const downloadQuotePDF = async (quote: Quote) => {
     if (sectionsBody.length > 0) {
         autoTable(doc, {
             startY: finalY + 2,
+            ...justifyHooks,
             body: sectionsBody,
             ...justifyHooks,
             theme: 'plain',

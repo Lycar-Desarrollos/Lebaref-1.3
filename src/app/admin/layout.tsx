@@ -2,9 +2,9 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useState, useEffect } from "react";
-import { Home, Briefcase, FileText, Users, ShoppingCart, Truck, User, LogOut, Menu, Wrench, Package, Calendar, AreaChart, DollarSign, ClipboardList, Settings, ChevronDown } from "lucide-react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useState, useEffect, Suspense } from "react";
+import { Home, Briefcase, FileText, Users, ShoppingCart, ShoppingBag, Truck, User, LogOut, Menu, Wrench, Package, Calendar, AreaChart, DollarSign, ClipboardList, Settings, ChevronDown, ClipboardCheck, CheckCircle2, Layers, Bell, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -23,10 +23,12 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Logo } from "@/components/logo";
 import { cn } from "@/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { doc, onSnapshot } from "firebase/firestore";
+import { collection, doc, onSnapshot, query, where } from "firebase/firestore";
 import { Loader2 } from "lucide-react";
 import { errorEmitter } from "@/lib/error-emitter";
 import { FirestorePermissionError } from "@/lib/errors";
+import { mapearPerfilLebaref, type Solicitud } from "@/lib/solicitudes-tipos";
+import { puedeAprobar as puedeAprobarSolicitud, puedeAutorizar as puedeAutorizarSolicitud } from "@/lib/solicitudes-datos";
 
 type UserProfile = {
     displayName?: string;
@@ -37,16 +39,66 @@ type UserProfile = {
     permissions?: { [key: string]: boolean };
 };
 
-export default function AdminLayout({
+function AdminLayoutInner({
   children,
 }: {
   children: React.ReactNode;
 }) {
     const pathname = usePathname();
+    const searchParams = useSearchParams();
+    const currentTab = searchParams?.get("tab") || (pathname === "/admin/spare-parts" ? "inventario" : "mias");
     const { user, isLoading: authIsLoading } = useAuth();
     const router = useRouter();
     const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
     const [isProfileLoading, setIsProfileLoading] = useState(true);
+    const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+    const [notifs, setNotifs] = useState<{ id: string; titulo: string; detalle: string; href: string; urgente?: boolean }[]>([]);
+    const [dismissedNotifs, setDismissedNotifs] = useState<string[]>([]);
+
+    useEffect(() => {
+        if (!user?.uid) {
+            setDismissedNotifs([]);
+            return;
+        }
+        try {
+            const raw = localStorage.getItem(`lebaref_dismissed_notifs_${user.uid}`);
+            setDismissedNotifs(raw ? JSON.parse(raw) : []);
+        } catch {
+            setDismissedNotifs([]);
+        }
+    }, [user?.uid]);
+
+    const dismissNotif = (id: string) => {
+        setDismissedNotifs((prev) => {
+            if (prev.includes(id)) return prev;
+            const next = [...prev, id].slice(-100);
+            if (user?.uid) {
+                try {
+                    localStorage.setItem(`lebaref_dismissed_notifs_${user.uid}`, JSON.stringify(next));
+                } catch {}
+            }
+            return next;
+        });
+    };
+
+    const dismissAllNotifs = () => {
+        const ids = notifs.map((n) => n.id);
+        setDismissedNotifs((prev) => {
+            const next = Array.from(new Set([...prev, ...ids])).slice(-150);
+            if (user?.uid) {
+                try {
+                    localStorage.setItem(`lebaref_dismissed_notifs_${user.uid}`, JSON.stringify(next));
+                } catch {}
+            }
+            return next;
+        });
+    };
+
+    const visibleNotifs = notifs.filter((n) => !dismissedNotifs.includes(n.id));
+
+    const toggleGroup = (title: string) => {
+        setOpenGroups((prev) => ({ ...prev, [title]: !prev[title] }));
+    };
 
     useEffect(() => {
         if (authIsLoading) return;
@@ -76,6 +128,91 @@ export default function AdminLayout({
         return () => unsubscribe();
     }, [user, authIsLoading, router]);
 
+    // Notificaciones en tiempo real para la campanita (material listo en almacén y pendientes de aprobación)
+    useEffect(() => {
+        if (authIsLoading || !user || !userProfile) {
+            setNotifs([]);
+            return;
+        }
+        const unsubs: (() => void)[] = [];
+        let miasListas: { id: string; titulo: string; detalle: string; href: string; urgente?: boolean }[] = [];
+        let porAprobarList: { id: string; titulo: string; detalle: string; href: string; urgente?: boolean }[] = [];
+
+        const sync = () => setNotifs([...miasListas, ...porAprobarList]);
+
+        const qMias = query(collection(db, "solicitudes"), where("solicitanteUid", "==", user.uid));
+        unsubs.push(
+            onSnapshot(
+                qMias,
+                (snap) => {
+                    miasListas = snap.docs
+                        .map((d) => d.data() as Record<string, any>)
+                        .filter((s) => s.estatus === "LISTO_ALMACEN" || s.estatus === "RECHAZADA")
+                        .map((s) => ({
+                            id: `mia-${s.folioWeb}-${s.estatus}-${s.actualizadaEn || 0}`,
+                            titulo:
+                                s.estatus === "LISTO_ALMACEN"
+                                    ? `${s.folioWeb} · ¡Listo en Almacén!`
+                                    : `${s.folioWeb} · Solicitud rechazada`,
+                            detalle:
+                                s.estatus === "LISTO_ALMACEN"
+                                    ? `Proyecto ${s.proyecto || "General"} — Ya puedes pasar a recoger tu material y firmar Vale.`
+                                    : s.motivoRechazo
+                                    ? `Motivo: ${s.motivoRechazo}`
+                                    : `Revisa las observaciones en Mis Solicitudes.`,
+                            href: "/admin/solicitudes-compra?tab=mias",
+                            urgente: s.estatus === "LISTO_ALMACEN",
+                        }));
+                    sync();
+                },
+                () => {}
+            )
+        );
+
+        const puedeAprobar =
+            userProfile.role === "admin" ||
+            Boolean(userProfile.permissions?.purchase_requests_encargado) ||
+            Boolean(userProfile.permissions?.purchase_requests_all) ||
+            Boolean(userProfile.permissions?.purchase_requests_jefe) ||
+            Boolean(userProfile.permissions?.purchase_requests_director) ||
+            Boolean(userProfile.permissions?.purchase_requests_direccion);
+
+        if (puedeAprobar) {
+            const perfilSolicitudes = mapearPerfilLebaref(user.uid, userProfile, user);
+            const qPend = query(
+                collection(db, "solicitudes"),
+                where("estatus", "in", ["ENVIADA", "EN_AUTORIZACION"])
+            );
+            unsubs.push(
+                onSnapshot(
+                    qPend,
+                    (snap) => {
+                        porAprobarList = snap.docs
+                            .map((d) => d.data() as Solicitud)
+                            .filter(
+                                (s) =>
+                                    puedeAprobarSolicitud(perfilSolicitudes, s) ||
+                                    puedeAutorizarSolicitud(perfilSolicitudes, s)
+                            )
+                            .map((s) => ({
+                                id: `apr-${s.folioWeb}-${s.estatus}-${s.actualizadaEn || 0}`,
+                                titulo:
+                                    s.estatus === "EN_AUTORIZACION"
+                                        ? `${s.folioWeb} · Por autorizar compra`
+                                        : `${s.folioWeb} · Por aprobar`,
+                                detalle: `${s.solicitante?.nombre || "Solicitante"} · Proyecto ${s.proyecto || "—"}`,
+                                href: "/admin/solicitudes-compra?tab=aprobaciones",
+                            }));
+                        sync();
+                    },
+                    () => {}
+                )
+            );
+        }
+
+        return () => unsubs.forEach((u) => u());
+    }, [user, authIsLoading, userProfile]);
+
     const hasAccess = (module: string) => {
         if (userProfile?.role === 'admin') return true;
         return userProfile?.permissions?.[module] ?? false;
@@ -87,6 +224,7 @@ export default function AdminLayout({
     ].filter(link => hasAccess(link.id) || link.id === 'dashboard');
     
     const salesLinks = [
+        { href: "/admin/levantamientos", label: "Levantamiento", icon: ClipboardCheck, id: "levantamientos" },
         { href: "/admin/quotes", label: "Cotizaciones", icon: FileText, id: "quotes" },
         { href: "/admin/clients", label: "Clientes", icon: Users, id: "clients" },
     ].filter(link => hasAccess(link.id));
@@ -95,15 +233,82 @@ export default function AdminLayout({
         { href: "/admin/operaciones/ordenes-de-trabajo", label: "Órdenes de Trabajo", icon: ClipboardList, id: "work_orders" },
     ].filter(link => hasAccess(link.id));
     
+    const isEncargadoCompras =
+        userProfile?.role === "admin" ||
+        Boolean(userProfile?.permissions?.purchase_requests_encargado) ||
+        Boolean(userProfile?.permissions?.purchase_requests_all);
+
+    const isAprobadorCompras =
+        isEncargadoCompras ||
+        Boolean(userProfile?.permissions?.purchase_requests_jefe) ||
+        Boolean(userProfile?.permissions?.purchase_requests_director) ||
+        Boolean(userProfile?.permissions?.purchase_requests_direccion);
+
+    const hasPurchaseRequestsAccess =
+        userProfile?.role === "admin" ||
+        Boolean(userProfile?.permissions?.purchase_requests) ||
+        Boolean(userProfile?.permissions?.purchase_requests_own) ||
+        isEncargadoCompras ||
+        isAprobadorCompras;
+
     const purchasesLinks = [
-        { href: "/admin/purchase-orders", label: "Órdenes de Compra", icon: ShoppingCart, id: "purchase_orders" },
-        { href: "/admin/suppliers", label: "Proveedores", icon: Truck, id: "suppliers" },
-    ].filter(link => hasAccess(link.id));
+        {
+            href: "/admin/solicitudes-compra?tab=mias",
+            basePath: "/admin/solicitudes-compra",
+            tab: "mias",
+            label: "Solicitar Compra",
+            icon: ShoppingBag,
+            id: "purchase_requests",
+            show: hasPurchaseRequestsAccess,
+        },
+        {
+            href: "/admin/solicitudes-compra?tab=aprobaciones",
+            basePath: "/admin/solicitudes-compra",
+            tab: "aprobaciones",
+            label: "Por Aprobar / Autorizar",
+            icon: CheckCircle2,
+            id: "purchase_requests_aprobaciones",
+            show: isAprobadorCompras,
+        },
+        {
+            href: "/admin/solicitudes-compra?tab=todas",
+            basePath: "/admin/solicitudes-compra",
+            tab: "todas",
+            label: "Bandeja de Compras",
+            icon: Layers,
+            id: "purchase_requests_bandeja",
+            show: isEncargadoCompras,
+        },
+        {
+            href: "/admin/suppliers",
+            label: "Proveedores",
+            icon: Truck,
+            id: "suppliers",
+            show: hasAccess("suppliers"),
+        },
+    ].filter((link) => link.show);
     
+    const hasInventoryAccess =
+        hasAccess("spare_parts") ||
+        hasAccess("spare_parts_viewer") ||
+        hasAccess("spare_parts_coordinator") ||
+        hasAccess("spare_parts_manager");
+
+    const canManageCatalogsAndMatrix =
+        userProfile?.role === "admin" ||
+        hasAccess("spare_parts_manager") ||
+        isEncargadoCompras;
+
     const warehouseLinks = [
-        { href: "/admin/services", label: "Servicios", icon: Wrench, id: "services" },
-        { href: "/admin/spare-parts", label: "Refacciones", icon: Package, id: "spare_parts" },
-    ].filter(link => hasAccess(link.id));
+        { href: "/admin/services", label: "Servicios", icon: Wrench, id: "services", show: hasAccess("services") },
+        {
+            href: "/admin/spare-parts",
+            label: "Inventario / Refacciones",
+            icon: Package,
+            id: "spare_parts",
+            show: hasInventoryAccess || canManageCatalogsAndMatrix,
+        },
+    ].filter(link => link.show);
 
     const toolsLinks = [
         { href: "/admin/calendar", label: "Calendario", icon: Calendar, id: "calendar"},
@@ -137,26 +342,84 @@ export default function AdminLayout({
         return pathname.startsWith(href);
     }
 
-    const NavLink = ({ link, isMobile = false }: { link: { href: string, label: string, icon: React.ElementType, exact?: boolean }, isMobile?: boolean}) => (
-         <Link
-            href={link.href}
-            className={cn(
-                "flex items-center gap-3 rounded-lg px-3 py-2 transition-all hover:text-primary",
-                isActive(link.href, link.exact) ? "bg-muted text-primary font-semibold" : "text-muted-foreground",
-                 isMobile && `gap-4 rounded-xl text-foreground hover:text-foreground mx-[-0.65rem] ${isActive(link.href, link.exact) ? "bg-muted" : ""}`
-            )}
-        >
-            <link.icon className={isMobile ? "h-5 w-5" : "h-4 w-4"} />
-            {link.label}
-        </Link>
-    );
+    const isLinkActive = (link: { href: string; exact?: boolean; basePath?: string; tab?: string }) => {
+        if (link.basePath && link.tab) {
+            return pathname === link.basePath && currentTab === link.tab;
+        }
+        if (link.exact) return pathname === link.href;
+        return pathname.startsWith(link.href);
+    };
+
+    // Desplegar automáticamente la sección que contiene la ruta activa
+    useEffect(() => {
+        const groups: { title: string; links: { href: string; exact?: boolean; basePath?: string; tab?: string }[] }[] = [
+            { title: "Ventas", links: salesLinks },
+            { title: "Operaciones", links: operacionesLinks },
+            { title: "Cobranza", links: cobranzaLinks },
+            { title: "Compras", links: purchasesLinks },
+            { title: "Almacenes", links: warehouseLinks },
+            { title: "Herramientas", links: toolsLinks },
+        ];
+        const activeGroup = groups.find((g) => g.links.some((l) => isLinkActive(l)));
+        if (activeGroup) {
+            setOpenGroups((prev) => (prev[activeGroup.title] ? prev : { ...prev, [activeGroup.title]: true }));
+        }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [pathname, currentTab, isProfileLoading]);
+
+    const NavLink = ({ link, isMobile = false }: { link: { href: string, label: string, icon: React.ElementType, exact?: boolean, basePath?: string, tab?: string }, isMobile?: boolean}) => {
+        const active = isLinkActive(link);
+        return (
+            <Link
+                href={link.href}
+                className={cn(
+                    "flex items-center gap-3 rounded-lg px-3 py-2 transition-all hover:text-primary",
+                    active ? "bg-muted text-primary font-semibold" : "text-muted-foreground",
+                    isMobile && `gap-4 rounded-xl text-foreground hover:text-foreground ${active ? "bg-muted text-primary font-semibold" : ""}`
+                )}
+            >
+                <link.icon className={isMobile ? "h-5 w-5" : "h-4 w-4"} />
+                {link.label}
+            </Link>
+        );
+    };
 
     const NavGroup = ({ title, links, isMobile = false }: { title: string, links: any[], isMobile?: boolean }) => {
         if (links.length === 0) return null;
+        const hasActiveChild = links.some((l) => isLinkActive(l));
+        const isOpen = Boolean(openGroups[title]);
+
         return (
-            <div className="py-2">
-                {!isMobile && <h3 className="mb-2 px-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">{title}</h3>}
-                {links.map((link) => <NavLink key={link.href} link={link} isMobile={isMobile} />)}
+            <div id={title === "Compras" && !isMobile ? "tour-sidebar-compras" : undefined} className="py-1 rounded-lg">
+                <button
+                    type="button"
+                    onClick={() => toggleGroup(title)}
+                    aria-expanded={isOpen}
+                    className={cn(
+                        "w-full flex items-center justify-between rounded-lg px-3 py-2 text-xs font-semibold uppercase tracking-wider transition-colors hover:bg-muted/70 hover:text-foreground",
+                        hasActiveChild ? "text-primary" : "text-muted-foreground"
+                    )}
+                >
+                    <span className="flex items-center gap-2">
+                        {title}
+                        {hasActiveChild && !isOpen && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+                        )}
+                    </span>
+                    <ChevronDown
+                        className={cn(
+                            "h-3.5 w-3.5 transition-transform duration-200",
+                            isOpen ? "rotate-0" : "-rotate-90"
+                        )}
+                    />
+                </button>
+                {isOpen && (
+                    <div className="mt-1 space-y-0.5 pl-1 border-l border-border/60 ml-3">
+                        {links.map((link) => (
+                            <NavLink key={link.href} link={link} isMobile={isMobile} />
+                        ))}
+                    </div>
+                )}
             </div>
         );
     }
@@ -213,8 +476,19 @@ export default function AdminLayout({
                         <div className="flex h-24 items-center border-b pl-4 pr-4 pt-2">
                             <Logo href="/admin" width={150} height={84} />
                         </div>
-                        <nav className="grid gap-2 text-lg font-medium p-4">
-                            {allNavLinks.map((link) => <NavLink key={link.href} link={link} isMobile={true} />)}
+                        <nav className="flex-1 overflow-y-auto grid gap-1 text-base font-medium p-4 content-start">
+                            {mainLinks.map((link) => <NavLink key={link.href} link={link} isMobile={true} />)}
+                            <NavGroup title="Ventas" links={salesLinks} isMobile={true} />
+                            <NavGroup title="Operaciones" links={operacionesLinks} isMobile={true} />
+                            <NavGroup title="Cobranza" links={cobranzaLinks} isMobile={true} />
+                            <NavGroup title="Compras" links={purchasesLinks} isMobile={true} />
+                            <NavGroup title="Almacenes" links={warehouseLinks} isMobile={true} />
+                            <NavGroup title="Herramientas" links={toolsLinks} isMobile={true} />
+                            {hasAccess(adminControlLink.id) && (
+                                <div className="pt-2 mt-2 border-t">
+                                    <NavLink link={adminControlLink} isMobile={true} />
+                                </div>
+                            )}
                         </nav>
                     </SheetContent>
                 </Sheet>
@@ -222,6 +496,76 @@ export default function AdminLayout({
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0">
+                    {/* Campanita de Notificaciones en Tiempo Real */}
+                    <Popover>
+                        <PopoverTrigger asChild>
+                            <Button
+                                variant="outline"
+                                size="icon"
+                                className="relative h-10 w-10 rounded-full border-border/70 bg-background hover:bg-muted/50"
+                                title="Notificaciones"
+                            >
+                                <Bell className="h-4 w-4 text-foreground" />
+                                {visibleNotifs.length > 0 && (
+                                    <span className="absolute -top-1 -right-1 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white shadow">
+                                        {visibleNotifs.length}
+                                    </span>
+                                )}
+                            </Button>
+                        </PopoverTrigger>
+                        <PopoverContent align="end" className="w-80 p-0 shadow-xl rounded-xl overflow-hidden">
+                            <div className="border-b bg-muted/40 px-4 py-2.5 flex items-center justify-between gap-2">
+                                <span className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                                    Notificaciones
+                                </span>
+                                {visibleNotifs.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={dismissAllNotifs}
+                                        className="text-[11px] font-medium text-muted-foreground hover:text-destructive transition-colors"
+                                    >
+                                        Limpiar todo ({visibleNotifs.length})
+                                    </button>
+                                )}
+                            </div>
+                            <div className="max-h-72 overflow-y-auto divide-y">
+                                {visibleNotifs.length === 0 ? (
+                                    <div className="p-6 text-center text-xs text-muted-foreground">
+                                        No tienes avisos pendientes por ahora.
+                                    </div>
+                                ) : (
+                                    visibleNotifs.map((n) => (
+                                        <div
+                                            key={n.id}
+                                            className="flex items-start gap-2 px-4 py-3 hover:bg-muted/50 transition-colors"
+                                        >
+                                            <Link
+                                                href={n.href}
+                                                onClick={() => dismissNotif(n.id)}
+                                                className="flex-1 min-w-0"
+                                            >
+                                                <div className={cn("text-xs font-semibold", n.urgente ? "text-cyan-700 dark:text-cyan-400" : "text-foreground")}>
+                                                    {n.titulo}
+                                                </div>
+                                                <div className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                                                    {n.detalle}
+                                                </div>
+                                            </Link>
+                                            <button
+                                                type="button"
+                                                onClick={() => dismissNotif(n.id)}
+                                                title="Descartar notificación"
+                                                className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-destructive transition-colors"
+                                            >
+                                                <X className="h-3.5 w-3.5" />
+                                            </button>
+                                        </div>
+                                    ))
+                                )}
+                            </div>
+                        </PopoverContent>
+                    </Popover>
+
                     {(() => {
                         const fullName = userProfile?.displayName || userProfile?.name || user?.displayName || user?.email?.split('@')[0] || "Usuario";
                         const firstName = fullName.split(' ')[0];
@@ -301,4 +645,22 @@ export default function AdminLayout({
         </div>
         </div>
     );
+}
+
+export default function AdminLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex h-screen w-full items-center justify-center">
+          <Loader2 className="h-8 w-8 animate-spin" />
+        </div>
+      }
+    >
+      <AdminLayoutInner>{children}</AdminLayoutInner>
+    </Suspense>
+  );
 }

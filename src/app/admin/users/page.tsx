@@ -5,6 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import {
   Form,
   FormControl,
@@ -56,19 +57,6 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/com
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Checkbox } from "@/components/ui/checkbox";
 import { createUserWithEmailAndPassword, sendPasswordResetEmail } from "firebase/auth";
-
-const modules = [
-    { id: 'projects', label: 'Proyectos' },
-    { id: 'quotes', label: 'Cotizaciones' },
-    { id: 'clients', label: 'Clientes' },
-    { id: 'accounts_receivable', label: 'Cuentas por Cobrar' },
-    { id: 'purchase_orders', label: 'Órdenes de Compra' },
-    { id: 'suppliers', label: 'Proveedores' },
-    { id: 'services', label: 'Servicios' },
-    { id: 'spare_parts', label: 'Refacciones' },
-    { id: 'calendar', label: 'Calendario' },
-    { id: 'reports', label: 'Reportes' },
-] as const;
 
 const userSchema = z.object({
   id: z.string().optional(),
@@ -548,14 +536,94 @@ function UserFormDialog({ isOpen, onOpenChange, onSave, user }: UserFormDialogPr
                                             }
                                         };
 
+                                        // Solicitudes de Compra (Portal de Materiales · Contrato v1)
+                                        const prPerms = [
+                                            'purchase_requests',
+                                            'purchase_requests_own',
+                                            'purchase_requests_encargado',
+                                            'purchase_requests_all',
+                                            'purchase_requests_jefe',
+                                            'purchase_requests_director',
+                                            'purchase_requests_direccion',
+                                        ];
+                                        const hasPr = currentPerms.some((p) => prPerms.includes(p));
+                                        const prSubMode = currentPerms.includes('purchase_requests_encargado') || currentPerms.includes('purchase_requests_all')
+                                            ? 'encargado'
+                                            : currentPerms.includes('purchase_requests_direccion')
+                                            ? 'direccion'
+                                            : currentPerms.includes('purchase_requests_director')
+                                            ? 'director'
+                                            : currentPerms.includes('purchase_requests_jefe')
+                                            ? 'jefe'
+                                            : 'own';
+
+                                        const handlePrToggle = (checked: boolean) => {
+                                            if (checked) {
+                                                const clean = currentPerms.filter((p) => !prPerms.includes(p));
+                                                field.onChange([...clean, 'purchase_requests', 'purchase_requests_own']);
+                                            } else {
+                                                field.onChange(currentPerms.filter((p) => !prPerms.includes(p)));
+                                            }
+                                        };
+
+                                        const handlePrSubChange = (mode: string) => {
+                                            const clean = currentPerms.filter((p) => !prPerms.includes(p));
+                                            if (mode === 'encargado') {
+                                                field.onChange([...clean, 'purchase_requests', 'purchase_requests_encargado', 'purchase_requests_all']);
+                                            } else if (mode === 'jefe') {
+                                                field.onChange([...clean, 'purchase_requests', 'purchase_requests_jefe']);
+                                            } else if (mode === 'director') {
+                                                field.onChange([...clean, 'purchase_requests', 'purchase_requests_director']);
+                                            } else if (mode === 'direccion') {
+                                                field.onChange([...clean, 'purchase_requests', 'purchase_requests_direccion']);
+                                            } else {
+                                                field.onChange([...clean, 'purchase_requests', 'purchase_requests_own']);
+                                            }
+                                        };
+
+                                        // Inventario / Almacén de Refacciones (Permisos granulares)
+                                        const invPerms = [
+                                            'spare_parts',
+                                            'spare_parts_viewer',
+                                            'spare_parts_coordinator',
+                                            'spare_parts_manager',
+                                        ];
+                                        const hasInv = currentPerms.some((p) => invPerms.includes(p));
+                                        const invSubMode = currentPerms.includes('spare_parts_manager')
+                                            ? 'manager'
+                                            : currentPerms.includes('spare_parts_coordinator')
+                                            ? 'coordinator'
+                                            : currentPerms.includes('spare_parts_viewer')
+                                            ? 'viewer'
+                                            : 'coordinator';
+
+                                        const handleInvToggle = (checked: boolean) => {
+                                            if (checked) {
+                                                const clean = currentPerms.filter((p) => !invPerms.includes(p));
+                                                field.onChange([...clean, 'spare_parts', 'spare_parts_viewer']);
+                                            } else {
+                                                field.onChange(currentPerms.filter((p) => !invPerms.includes(p)));
+                                            }
+                                        };
+
+                                        const handleInvSubChange = (mode: string) => {
+                                            const clean = currentPerms.filter((p) => !invPerms.includes(p));
+                                            if (mode === 'manager') {
+                                                field.onChange([...clean, 'spare_parts', 'spare_parts_manager']);
+                                            } else if (mode === 'coordinator') {
+                                                field.onChange([...clean, 'spare_parts', 'spare_parts_coordinator']);
+                                            } else {
+                                                field.onChange([...clean, 'spare_parts', 'spare_parts_viewer']);
+                                            }
+                                        };
+
                                         const standardModules = [
                                             { id: 'projects', label: 'Proyectos' },
+                                            { id: 'levantamientos', label: 'Levantamiento' },
                                             { id: 'quotes', label: 'Cotizaciones' },
                                             { id: 'clients', label: 'Clientes' },
-                                            { id: 'purchase_orders', label: 'Órdenes de Compra' },
                                             { id: 'suppliers', label: 'Proveedores' },
                                             { id: 'services', label: 'Servicios' },
-                                            { id: 'spare_parts', label: 'Refacciones' },
                                             { id: 'calendar', label: 'Calendario' },
                                             { id: 'reports', label: 'Reportes' },
                                         ];
@@ -654,6 +722,96 @@ function UserFormDialog({ isOpen, onOpenChange, onSave, user }: UserFormDialogPr
                                                                         <RadioGroupItem value="assigned" id="ot-assigned" className="h-4 w-4" />
                                                                         <label htmlFor="ot-assigned" className="cursor-pointer font-medium text-foreground">
                                                                             Técnico <span className="text-muted-foreground font-normal">(Solo mis asignadas)</span>
+                                                                        </label>
+                                                                    </div>
+                                                                </RadioGroup>
+                                                            </div>
+                                                        )}
+                                                    </div>
+
+                                                    {/* Solicitudes de Compra (col-span-2) */}
+                                                    <div className="col-span-2 space-y-2 pt-2 border-t mt-1">
+                                                        <div className="flex flex-row items-start space-x-3 space-y-0">
+                                                            <Checkbox
+                                                                id="perm-purchase_requests"
+                                                                checked={hasPr}
+                                                                onCheckedChange={(checked) => handlePrToggle(Boolean(checked))}
+                                                            />
+                                                            <FormLabel htmlFor="perm-purchase_requests" className="font-medium text-sm cursor-pointer">
+                                                                Solicitar Compra (Portal de Solicitudes de Material)
+                                                            </FormLabel>
+                                                        </div>
+
+                                                        {hasPr && (
+                                                            <div className="pl-6 pt-2 space-y-2 border-l-2 border-primary/30 ml-2">
+                                                                <RadioGroup value={prSubMode} onValueChange={handlePrSubChange} className="space-y-2 text-xs">
+                                                                    <div className="flex items-center space-x-2">
+                                                                        <RadioGroupItem value="own" id="pr-own" className="h-4 w-4" />
+                                                                        <label htmlFor="pr-own" className="cursor-pointer font-medium text-foreground">
+                                                                            Solicitante <span className="text-muted-foreground font-normal">(Crear solicitudes y ver solo las propias)</span>
+                                                                        </label>
+                                                                    </div>
+                                                                    <div className="flex items-center space-x-2">
+                                                                        <RadioGroupItem value="encargado" id="pr-encargado" className="h-4 w-4" />
+                                                                        <label htmlFor="pr-encargado" className="cursor-pointer font-medium text-foreground">
+                                                                            Encargado de Compras <span className="text-muted-foreground font-normal">(Ver todas las solicitudes en Compras, normalizar PRD, exportar CSV/PDF, cotizar, autorizar y administrar Catálogos/Matriz en Almacén)</span>
+                                                                        </label>
+                                                                    </div>
+                                                                    <div className="flex items-center space-x-2">
+                                                                        <RadioGroupItem value="jefe" id="pr-jefe" className="h-4 w-4" />
+                                                                        <label htmlFor="pr-jefe" className="cursor-pointer font-medium text-foreground">
+                                                                            Jefe de Área <span className="text-muted-foreground font-normal">(Aprobar solicitudes técnicas de su departamento)</span>
+                                                                        </label>
+                                                                    </div>
+                                                                    <div className="flex items-center space-x-2">
+                                                                        <RadioGroupItem value="director" id="pr-director" className="h-4 w-4" />
+                                                                        <label htmlFor="pr-director" className="cursor-pointer font-medium text-foreground">
+                                                                            Director Operativo <span className="text-muted-foreground font-normal">(Autorizar compras por monto y excepciones)</span>
+                                                                        </label>
+                                                                    </div>
+                                                                    <div className="flex items-center space-x-2">
+                                                                        <RadioGroupItem value="direccion" id="pr-direccion" className="h-4 w-4" />
+                                                                        <label htmlFor="pr-direccion" className="cursor-pointer font-medium text-foreground">
+                                                                            Dirección General <span className="text-muted-foreground font-normal">(Autorizar compras de nivel superior)</span>
+                                                                        </label>
+                                                                    </div>
+                                                                </RadioGroup>
+                                                            </div>
+                                                        )}
+                                                    </div>
+
+                                                    {/* Almacén e Inventario / Refacciones (col-span-2) */}
+                                                    <div className="col-span-2 space-y-2 pt-2 border-t mt-1">
+                                                        <div className="flex flex-row items-start space-x-3 space-y-0">
+                                                            <Checkbox
+                                                                id="perm-spare_parts"
+                                                                checked={hasInv}
+                                                                onCheckedChange={(checked) => handleInvToggle(Boolean(checked))}
+                                                            />
+                                                            <FormLabel htmlFor="perm-spare_parts" className="font-medium text-sm cursor-pointer">
+                                                                Almacén e Inventario (Refacciones, Vales de Salida y Kardex)
+                                                            </FormLabel>
+                                                        </div>
+
+                                                        {hasInv && (
+                                                            <div className="pl-6 pt-2 space-y-2 border-l-2 border-primary/30 ml-2">
+                                                                <RadioGroup value={invSubMode} onValueChange={handleInvSubChange} className="space-y-2 text-xs">
+                                                                    <div className="flex items-center space-x-2">
+                                                                        <RadioGroupItem value="viewer" id="inv-viewer" className="h-4 w-4" />
+                                                                        <label htmlFor="inv-viewer" className="cursor-pointer font-medium text-foreground">
+                                                                            Auxiliar / Solo Consulta <span className="text-muted-foreground font-normal">(Consultar existencias, ubicaciones y Kardex; sin editar, sin mover stock ni ver costos)</span>
+                                                                        </label>
+                                                                    </div>
+                                                                    <div className="flex items-center space-x-2">
+                                                                        <RadioGroupItem value="coordinator" id="inv-coordinator" className="h-4 w-4" />
+                                                                        <label htmlFor="inv-coordinator" className="cursor-pointer font-medium text-foreground">
+                                                                            Coordinador de Almacén <span className="text-muted-foreground font-normal">(Registrar Entradas, emitir Vales de Salida PDF y Devoluciones, editar ubicaciones/mínimos; sin cambiar costos ni eliminar)</span>
+                                                                        </label>
+                                                                    </div>
+                                                                    <div className="flex items-center space-x-2">
+                                                                        <RadioGroupItem value="manager" id="inv-manager" className="h-4 w-4" />
+                                                                        <label htmlFor="inv-manager" className="cursor-pointer font-medium text-foreground">
+                                                                            Encargado / Jefe de Almacén <span className="text-muted-foreground font-normal">(Control total: alta/edición/eliminación, costos y valuación, ajustes físicos, Excel y reportes PDF)</span>
                                                                         </label>
                                                                     </div>
                                                                 </RadioGroup>

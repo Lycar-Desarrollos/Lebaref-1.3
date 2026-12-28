@@ -431,8 +431,16 @@ export default function AdminDashboardPage() {
         return;
       }
       
-      const userProfile = profileDoc.data() as UserProfile;
+      const userProfile = profileDoc.data() as UserProfile & { permissions?: Record<string, boolean> };
       const is_admin = userProfile.role === 'admin';
+      const perms = userProfile.permissions || {};
+
+      const canListQuotes =
+        is_admin ||
+        Boolean(perms.quotes || perms.projects || perms.reports || perms.accounts_receivable);
+      const canListPurchaseOrders =
+        is_admin ||
+        Boolean(perms.purchase_orders || perms.projects || perms.reports);
 
       if (userProfile.preferences) {
         setUserPrefs(userProfile.preferences);
@@ -449,43 +457,53 @@ export default function AdminDashboardPage() {
           setIsLoading(false);
       }, (error) => {
           console.warn("Firestore: no se pudieron leer los proyectos (permisos o indice faltante).", error?.code);
-          // Dato opcional del panel: sin permiso no se muestra, pero tampoco se alerta al usuario.
+          setInProgressProjects([]);
           setIsLoading(false);
       }));
 
-      const quotesStatsQuery = is_admin 
-        ? query(collection(db, "quotes"))
-        : query(collection(db, "quotes"), where("userId", "==", user.uid));
-        
       const projectsStatsQuery = is_admin
         ? query(collection(db, "projects"))
         : query(collection(db, "projects"), where("userId", "==", user.uid));
-        
-      const purchaseOrdersStatsQuery = is_admin
-        ? query(collection(db, "purchase_orders"))
-        : query(collection(db, "purchase_orders"), where("userId", "==", user.uid));
 
-      dataListenersUnsubs.push(onSnapshot(quotesStatsQuery, (snapshot) => {
-        const quotesData = snapshot.docs.map(doc => doc.data());
-        const pendingQuotes = quotesData.filter(q => q.status === 'Enviada' || q.status === 'Borrador').length;
-        setStats(prev => ({ ...prev, quotes: quotesData.length, pendingQuotes }));
-        const fullQuotesData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data()} as Quote));
-        setQuotes(fullQuotesData);
-      }, () => {
-          // Estadistica opcional del panel: sin permiso se omite en silencio.
-      }));
+      if (canListQuotes) {
+        const quotesStatsQuery = is_admin
+          ? query(collection(db, "quotes"))
+          : query(collection(db, "quotes"), where("userId", "==", user.uid));
+
+        dataListenersUnsubs.push(onSnapshot(quotesStatsQuery, (snapshot) => {
+          const quotesData = snapshot.docs.map(doc => doc.data());
+          const pendingQuotes = quotesData.filter(q => q.status === 'Enviada' || q.status === 'Borrador').length;
+          setStats(prev => ({ ...prev, quotes: quotesData.length, pendingQuotes }));
+          const fullQuotesData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data()} as Quote));
+          setQuotes(fullQuotesData);
+        }, () => {
+          setQuotes([]);
+          setStats(prev => ({ ...prev, quotes: 0, pendingQuotes: 0 }));
+        }));
+      } else {
+        setQuotes([]);
+        setStats(prev => ({ ...prev, quotes: 0, pendingQuotes: 0 }));
+      }
 
       dataListenersUnsubs.push(onSnapshot(projectsStatsQuery, (snapshot) => {
           setStats(prev => ({ ...prev, projects: snapshot.size }));
       }, () => {
-          // Estadistica opcional del panel: sin permiso se omite en silencio.
+          setStats(prev => ({ ...prev, projects: 0 }));
       }));
-      
-      dataListenersUnsubs.push(onSnapshot(purchaseOrdersStatsQuery, (snapshot) => {
-          setStats(prev => ({ ...prev, purchaseOrders: snapshot.size }));
-      }, () => {
-          // Estadistica opcional del panel: sin permiso se omite en silencio.
-      }));
+
+      if (canListPurchaseOrders) {
+        const purchaseOrdersStatsQuery = is_admin
+          ? query(collection(db, "purchase_orders"))
+          : query(collection(db, "purchase_orders"), where("userId", "==", user.uid));
+
+        dataListenersUnsubs.push(onSnapshot(purchaseOrdersStatsQuery, (snapshot) => {
+            setStats(prev => ({ ...prev, purchaseOrders: snapshot.size }));
+        }, () => {
+            setStats(prev => ({ ...prev, purchaseOrders: 0 }));
+        }));
+      } else {
+        setStats(prev => ({ ...prev, purchaseOrders: 0 }));
+      }
 
     }, (error) => {
       errorEmitter.emit('permission-error', new FirestorePermissionError({ path: `users/${user.uid}`, operation: 'get' }));

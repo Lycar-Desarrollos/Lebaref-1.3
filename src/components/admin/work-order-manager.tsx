@@ -37,7 +37,7 @@ import { useToast } from "@/hooks/use-toast";
 import { WorkOrderForm } from "@/components/forms/work-order-form";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { justifyHooks } from "@/lib/pdf-justify";
+import { getAutoTableJustifyHooks, type PdfTextAlign, type PdfFontStyle } from "@/lib/pdf-text-utils";
 import {
   collection, onSnapshot, deleteDoc, doc, serverTimestamp,
   runTransaction, updateDoc, getDoc, query, where, or,
@@ -72,6 +72,8 @@ export type WorkOrderSubItem = {
   description: string;
   quantity: number;
   unidad?: string;
+  textAlign?: PdfTextAlign;
+  fontStyle?: PdfFontStyle;
 };
 
 export type WorkOrderItem = {
@@ -80,6 +82,8 @@ export type WorkOrderItem = {
   unit: string;
   observations?: string;
   unidad?: string;
+  textAlign?: PdfTextAlign;
+  fontStyle?: PdfFontStyle;
   subItems?: WorkOrderSubItem[];
 };
 
@@ -98,6 +102,8 @@ export type WorkOrder = {
   tipoTrabajo?: string;
   equipoLugar?: string;
   observations?: string;
+  observationsAlign?: PdfTextAlign;
+  observationsFontStyle?: PdfFontStyle;
   items: WorkOrderItem[];
   status: "Pendiente" | "Asignada" | "En Proceso" | "En Espera" | "Completada" | "Cancelada" | "Completado" | "Cancelado";
   technicianId?: string;
@@ -242,14 +248,16 @@ const getValidTransitions = (current: string): string[] =>
   STATE_TRANSITIONS[current] ?? [];
 
 // ─── PDF Generator Profesional (sin precios) ─────────────────────────────
-const downloadPDF = (ot: WorkOrder) => {
+export const generateWorkOrderPDFDoc = (ot: Partial<WorkOrder> & { items: WorkOrderItem[] }): jsPDF => {
   const doc = new jsPDF();
+  const justifyHooks = getAutoTableJustifyHooks(doc);
   const pageHeight = doc.internal.pageSize.height;
   const pageWidth  = doc.internal.pageSize.width;
   const margin     = 14;
   const bottomMargin = 40;
   const topMargin    = 42;
   let lastPage = 1;
+  const otNumber = ot.otNumber || "OT-BORRADOR";
 
   const primaryColor: [number, number, number] = [30, 62, 98]; // Navy Blue
   const titleText = "ORDEN DE TRABAJO";
@@ -275,7 +283,7 @@ const downloadPDF = (ot: WorkOrder) => {
 
     // Folio
     doc.setFont("helvetica", "bold").setFontSize(10.5).setTextColor(15, 23, 42);
-    doc.text(`FOLIO: ${ot.otNumber}`, rx, 27, { align: "right" });
+    doc.text(`FOLIO: ${otNumber}`, rx, 27, { align: "right" });
 
     // Línea divisoria de membrete
     doc.setDrawColor(primaryColor[0], primaryColor[1], primaryColor[2]);
@@ -286,9 +294,10 @@ const downloadPDF = (ot: WorkOrder) => {
 
   drawHeader();
 
-  const localDate = new Date(ot.date.replace(/-/g, "/"));
+  const dateRaw = ot.date || new Date().toISOString().split("T")[0];
+  const localDate = new Date(dateRaw.replace(/-/g, "/"));
   const dateFormatted = isNaN(localDate.getTime())
-    ? ot.date || "—"
+    ? dateRaw || "—"
     : localDate.toLocaleDateString("es-MX", { timeZone: "UTC" });
 
   const clientInfo = [
@@ -339,17 +348,23 @@ const downloadPDF = (ot: WorkOrder) => {
       const subs = Array.isArray(item.subItems) ? item.subItems.filter((s) => s && s.description) : [];
       const hasSubs = subs.length > 0;
       const parentFill: [number, number, number] | undefined = hasSubs ? [248, 250, 255] : undefined;
+      const itemAlign = item.textAlign || "justify";
+      const itemFontStyle = item.fontStyle && item.fontStyle !== "normal"
+        ? item.fontStyle
+        : (hasSubs ? "bold" as const : "normal" as const);
       tableBody.push([
         { content: i + 1,                               styles: { halign: "center" as const, fontStyle: hasSubs ? "bold" as const : "normal" as const, ...(parentFill ? { fillColor: parentFill } : {}) } },
-        { content: item.description || "—",             styles: { halign: "justify" as const, fontStyle: hasSubs ? "bold" as const : "normal" as const, ...(parentFill ? { fillColor: parentFill } : {}) } },
+        { content: item.description || "—",             styles: { halign: itemAlign, fontStyle: itemFontStyle, ...(parentFill ? { fillColor: parentFill } : {}) } },
         { content: item.unidad || (item as any).unit || "PZA", styles: { halign: "center" as const, ...(parentFill ? { fillColor: parentFill } : {}) } },
         { content: (item.quantity || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 }), styles: { halign: "center" as const, ...(parentFill ? { fillColor: parentFill } : {}) } },
       ]);
       // Sub-partidas con numeración jerárquica (1.1, 1.2, …) — sin precios
       subs.forEach((sub, sIdx) => {
+        const subAlign = sub.textAlign || "justify";
+        const subFontStyle = sub.fontStyle || "normal";
         tableBody.push([
           { content: `${i + 1}.${sIdx + 1}`, styles: { ...subRowStyle, halign: "center" as const } },
-          { content: `   ${sub.description}`, styles: { ...subRowStyle, halign: "justify" as const } },
+          { content: `   ${sub.description}`, styles: { ...subRowStyle, halign: subAlign, fontStyle: subFontStyle } },
           { content: sub.unidad || "PZA", styles: { ...subRowStyle, halign: "center" as const } },
           { content: (sub.quantity || 0).toLocaleString("es-MX", { minimumFractionDigits: 2 }), styles: { ...subRowStyle, halign: "center" as const } },
         ]);
@@ -358,7 +373,7 @@ const downloadPDF = (ot: WorkOrder) => {
   } else {
     tableBody.push([
       { content: 1, styles: { halign: "center" as const } },
-      { content: ot.tipoServicio ? `${ot.tipoServicio} - ${ot.tipoTrabajo || "Servicio técnico"}` : "Servicio técnico operativo según cotización", styles: { halign: "left" as const } },
+      { content: ot.tipoServicio ? `${ot.tipoServicio} - ${ot.tipoTrabajo || "Servicio técnico"}` : "Servicio técnico operativo según cotización", styles: { halign: "justify" as const } },
       { content: "Servicio", styles: { halign: "center" as const } },
       { content: "1.00", styles: { halign: "center" as const } },
     ]);
@@ -401,7 +416,7 @@ const downloadPDF = (ot: WorkOrder) => {
       ...justifyHooks,
       body: [
         [{ content: "Comentarios, Diagnóstico e Instrucciones de Campo:", styles: { fontStyle: "bold", fontSize: 7.5, textColor: primaryColor } }],
-        [{ content: ot.observations, styles: { fontSize: 7, halign: "justify" as const, cellPadding: { top: 1.5, bottom: 4 } } }],
+        [{ content: ot.observations, styles: { fontSize: 7, halign: ot.observationsAlign || "justify", fontStyle: ot.observationsFontStyle || "normal", cellPadding: { top: 1.5, bottom: 4 } } }],
       ],
       theme: "plain",
       styles: { overflow: "linebreak", textColor: [30, 41, 59] },
@@ -445,13 +460,18 @@ const downloadPDF = (ot: WorkOrder) => {
     doc.rect(0, pageHeight - 12, pageWidth, 12, "F");
     doc.setFontSize(6.5).setFont("helvetica", "normal").setTextColor(100, 116, 139);
     doc.text(
-      `LEBAREF | Orden de Trabajo — Folio: ${ot.otNumber} — ${todayStr}`,
+      `LEBAREF | Orden de Trabajo — Folio: ${otNumber} — ${todayStr}`,
       margin,
       pageHeight - 5
     );
     doc.text(`Página ${i} de ${totalPages}`, pageWidth - margin, pageHeight - 5, { align: "right" });
   }
 
+  return doc;
+};
+
+const downloadPDF = (ot: WorkOrder) => {
+  const doc = generateWorkOrderPDFDoc(ot);
   const fileName = `${ot.otNumber}.pdf`;
   doc.save(fileName);
 };

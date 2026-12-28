@@ -15,7 +15,7 @@ import { doc, updateDoc } from "firebase/firestore";
 import { Download, ChevronDown } from "lucide-react";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { justifyHooks } from "@/lib/pdf-justify";
+import { getAutoTableJustifyHooks } from "@/lib/pdf-text-utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { errorEmitter } from "@/lib/error-emitter";
 import { FirestorePermissionError } from "@/lib/errors";
@@ -26,6 +26,7 @@ type TicketDetailsProps = {
 
 const downloadServiceOrderPDF = async (ticket: Ticket) => {
     const doc = new jsPDF();
+    const justifyHooks = getAutoTableJustifyHooks(doc);
     const ticketId = ticket.ticketNumber ? `ORD-${String(ticket.ticketNumber).padStart(3, '0')}` : ticket.id;
     const pageHeight = doc.internal.pageSize.height;
     const pageWidth = doc.internal.pageSize.width;

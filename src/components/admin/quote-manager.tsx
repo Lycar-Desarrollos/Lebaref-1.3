@@ -53,7 +53,7 @@ import { useToast } from "@/hooks/use-toast";
 import { QuoteForm } from "@/components/forms/quote-form";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { justifyHooks } from "@/lib/pdf-justify";
+import { getAutoTableJustifyHooks, type PdfTextAlign, type PdfFontStyle } from "@/lib/pdf-text-utils";
 import { buildQuoteItemsRows, computeItemsSubtotal } from "@/lib/quote-excel";
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, runTransaction, getDoc, writeBatch, query, where, getDocs } from "firebase/firestore";
 import { db } from "@/lib/firebase";
@@ -111,6 +111,8 @@ export type QuoteSubItem = {
   quantity: number;
   price: number;
   unidad?: string;
+  textAlign?: PdfTextAlign;
+  fontStyle?: PdfFontStyle;
 };
 
 export type QuoteItem = {
@@ -118,6 +120,8 @@ export type QuoteItem = {
   quantity: number;
   price: number;
   unidad?: string;
+  textAlign?: PdfTextAlign;
+  fontStyle?: PdfFontStyle;
   subItems?: QuoteSubItem[];
 };
 
@@ -186,8 +190,14 @@ export type Quote = {
   expirationDate?: string;
   rfc?: string;
   observations?: string;
+  observationsAlign?: PdfTextAlign;
+  observationsFontStyle?: PdfFontStyle;
   policies?: string;
+  policiesAlign?: PdfTextAlign;
+  policiesFontStyle?: PdfFontStyle;
   paymentTerms?: string;
+  paymentTermsAlign?: PdfTextAlign;
+  paymentTermsFontStyle?: PdfFontStyle;
   subtotal: number;
   total: number;
   iva?: number;
@@ -256,10 +266,14 @@ const createOrUpdateTicketFromQuote = async (quote: Quote, currentUserId: string
       description: i.description || "",
       quantity: i.quantity || 1,
       unidad: i.unidad || 'PZA',
+      textAlign: i.textAlign || 'justify',
+      fontStyle: i.fontStyle || 'normal',
       subItems: (i.subItems || []).map(s => ({
         description: s.description || "",
         quantity: s.quantity || 1,
         unidad: s.unidad || 'PZA',
+        textAlign: s.textAlign || 'justify',
+        fontStyle: s.fontStyle || 'normal',
       })),
     }));
   
@@ -405,9 +419,10 @@ const createOrUpdateTicketFromQuote = async (quote: Quote, currentUserId: string
     }
 };
 
-const downloadPDF = async (quote: Quote) => {
+export const generateQuotePDFDoc = (quote: Partial<Quote> & { items: QuoteItem[] }): jsPDF => {
     const doc = new jsPDF();
-    const quoteId = quote.quoteNumber;
+    const justifyHooks = getAutoTableJustifyHooks(doc);
+    const quoteId = quote.quoteNumber || "BORRADOR";
     const pageHeight = doc.internal.pageSize.height;
     const pageWidth = doc.internal.pageSize.width;
     const pageMargin = 14;
@@ -434,17 +449,18 @@ const downloadPDF = async (quote: Quote) => {
 
     drawHeader(); 
 
-    const localDate = new Date(quote.date.replace(/-/g, '\/'));
+    const dateStr = quote.date || new Date().toISOString().split('T')[0];
+    const localDate = new Date(dateStr.replace(/-/g, '\/'));
     
     const clientInfo = [
-        `Empresa: ${quote.clientName}`,
-        !quote.hideClientPhone ? `Teléfono: ${quote.clientPhone}` : null,
-        `Dirección: ${quote.clientAddress}`,
+        `Empresa: ${quote.clientName || '—'}`,
+        !quote.hideClientPhone ? `Teléfono: ${quote.clientPhone || '—'}` : null,
+        `Dirección: ${quote.clientAddress || '—'}`,
         `RFC: ${quote.rfc || 'N/A'}`,
     ].filter(Boolean).join('\n');
 
     const quoteInfo = [
-        `Fecha: ${localDate.toLocaleDateString('es-MX', {timeZone: 'UTC'})}`,
+        `Fecha: ${isNaN(localDate.getTime()) ? dateStr : localDate.toLocaleDateString('es-MX', {timeZone: 'UTC'})}`,
         `Ciudad: Mérida, Yucatán`,
         `Tipo de Servicio: ${quote.tipoServicio || 'N/A'}`,
         `Tipo de Trabajo: ${quote.tipoTrabajo || 'N/A'}`,
@@ -516,13 +532,18 @@ const downloadPDF = async (quote: Quote) => {
 
                 // ── Fila principal de la partida (color invertido: partida sombreada, sub-partida blanca) ──
                 const parentFill: [number, number, number] | undefined = hasSubItems ? [248, 250, 255] : undefined;
+                const itemAlign = item.textAlign || 'justify';
+                const itemFontStyle = item.fontStyle && item.fontStyle !== 'normal'
+                    ? item.fontStyle
+                    : (hasSubItems ? 'bold' : 'normal');
+
                 rows.push([
                     { content: index + 1, styles: { halign: 'center', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } },
-                    { content: item.description, styles: { halign: 'justify', fontStyle: hasSubItems ? 'bold' : 'normal', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: item.description, styles: { halign: itemAlign, fontStyle: itemFontStyle, ...(parentFill ? { fillColor: parentFill } : {}) } },
                     { content: hasSubItems ? '' : (item.unidad || 'PZA'), styles: { halign: 'center', ...(parentFill ? { fillColor: parentFill } : {}) } },
                     { content: hasSubItems ? '' : (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
-                    { content: hasSubItems ? '' : `${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
-                    { content: `${itemTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: hasSubItems ? '' : `$${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', ...(parentFill ? { fillColor: parentFill } : {}) } },
+                    { content: `$${itemTotal.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right', fontStyle: 'bold', ...(parentFill ? { fillColor: parentFill } : {}) } },
                 ]);
 
                 // ── Sub-partidas con numeracion jerarquica ────────────────
@@ -531,6 +552,8 @@ const downloadPDF = async (quote: Quote) => {
                         const subTotal = (sub.quantity || 0) * (sub.price || 0);
                         // Numeracion: 1.1 / 1.2 / 2.1 etc.
                         const subNum = `${index + 1}.${sIdx + 1}`;
+                        const subAlign = sub.textAlign || 'justify';
+                        const subFontStyle = sub.fontStyle || 'normal';
                         rows.push([
                             {
                                 content: subNum,
@@ -544,7 +567,8 @@ const downloadPDF = async (quote: Quote) => {
                             {
                                 content: `  ${sub.description}`,
                                 styles: {
-                                    halign: 'justify',
+                                    halign: subAlign,
+                                    fontStyle: subFontStyle,
                                     fontSize: 6.5,
                                     textColor: [60, 60, 60],
                                     fillColor: [255, 255, 255],
@@ -675,22 +699,22 @@ const downloadPDF = async (quote: Quote) => {
     const sectionsBody: any[] = [];
     if (quote.observations) {
         sectionsBody.push([{ content: 'Comentarios y Diagnóstico:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.observations, styles: { fontSize: 7, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
+        sectionsBody.push([{ content: quote.observations, styles: { fontSize: 7, halign: quote.observationsAlign || 'justify', fontStyle: quote.observationsFontStyle || 'normal', cellPadding: {top: 1, bottom: 4} } }]);
     }
     if (quote.policies) {
         sectionsBody.push([{ content: 'Garantías:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.policies, styles: { fontSize: 6, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
+        sectionsBody.push([{ content: quote.policies, styles: { fontSize: 6, halign: quote.policiesAlign || 'justify', fontStyle: quote.policiesFontStyle || 'normal', cellPadding: {top: 1, bottom: 4} } }]);
     }
     if (quote.paymentTerms) {
         sectionsBody.push([{ content: 'Condiciones de Pago:', styles: { fontStyle: 'bold', fontSize: 8 } }]);
-        sectionsBody.push([{ content: quote.paymentTerms, styles: { fontSize: 7, halign: 'justify', cellPadding: {top: 1, bottom: 4} } }]);
+        sectionsBody.push([{ content: quote.paymentTerms, styles: { fontSize: 7, halign: quote.paymentTermsAlign || 'justify', fontStyle: quote.paymentTermsFontStyle || 'normal', cellPadding: {top: 1, bottom: 4} } }]);
     }
 
     if (sectionsBody.length > 0) {
         autoTable(doc, {
             startY: finalY + 2,
-            body: sectionsBody,
             ...justifyHooks,
+            body: sectionsBody,
             theme: 'plain',
             styles: { overflow: 'linebreak', textColor: [0,0,0] },
             margin: { top: topMargin, left: pageMargin, right: pageMargin, bottom: bottomMargin },
@@ -727,7 +751,12 @@ const downloadPDF = async (quote: Quote) => {
         doc.text(`PÁGINA ${i} DE ${totalPages}`, pageWidth - pageMargin, pageHeight - 15, { align: 'right' });
     }
     
-    doc.save(`${quoteId}.pdf`);
+    return doc;
+};
+
+const downloadPDF = async (quote: Quote) => {
+    const doc = generateQuotePDFDoc(quote);
+    doc.save(`${quote.quoteNumber}.pdf`);
 };
 
 const downloadExcel = (quote: Quote) => {

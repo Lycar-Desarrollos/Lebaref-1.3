@@ -53,7 +53,7 @@ import { useToast } from "@/hooks/use-toast";
 import { PurchaseOrderForm } from "@/components/forms/purchase-order-form";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { justifyHooks } from "@/lib/pdf-justify";
+import { getAutoTableJustifyHooks, type PdfTextAlign, type PdfFontStyle } from "@/lib/pdf-text-utils";
 import * as XLSX from "xlsx";
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, runTransaction, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
@@ -93,6 +93,8 @@ export type PurchaseOrder = {
   status: "Borrador" | "Enviada" | "Recibida Parcialmente" | "Recibida";
   items: PurchaseOrderItem[];
   observations?: string;
+  observationsAlign?: PdfTextAlign;
+  observationsFontStyle?: PdfFontStyle;
   discountPercentage?: number;
   subtotal: number;
   iva: number;
@@ -106,11 +108,13 @@ type UserProfile = {
   purchaseOrderCounter: number;
 };
 
-const downloadPDF = async (po: PurchaseOrder, quotes: Quote[]) => {
+export const generatePurchaseOrderPDFDoc = (po: Partial<PurchaseOrder> & { items: PurchaseOrderItem[] }, quotes: Quote[] = []): jsPDF => {
     const doc = new jsPDF();
+    const justifyHooks = getAutoTableJustifyHooks(doc);
     const pageHeight = doc.internal.pageSize.height;
     const pageWidth = doc.internal.pageSize.width;
     const pageMargin = 14;
+    const poNumber = po.purchaseOrderNumber || "OC-BORRADOR";
 
     // Header
     doc.addImage(LOGO_BASE64, 'PNG', pageMargin, 12, 26.6, 15);
@@ -121,7 +125,7 @@ const downloadPDF = async (po: PurchaseOrder, quotes: Quote[]) => {
     doc.setFont("helvetica", "normal").setFontSize(9).setTextColor(0, 0, 0);
     const poDate = po.date ? new Date(po.date.replace(/-/g, '\/')).toLocaleDateString('es-MX', {timeZone: 'UTC'}) : 'N/A';
     doc.text(`FECHA: ${poDate}`, pageWidth - pageMargin, 28, { align: 'right' });
-    doc.text(`ORDEN DE COMPRA NO.: ${po.purchaseOrderNumber}`, pageWidth - pageMargin, 32, { align: 'right' });
+    doc.text(`ORDEN DE COMPRA NO.: ${poNumber}`, pageWidth - pageMargin, 32, { align: 'right' });
 
     // Addresses
     autoTable(doc, {
@@ -177,12 +181,12 @@ const downloadPDF = async (po: PurchaseOrder, quotes: Quote[]) => {
             { content: 'TOTAL', styles: { halign: 'right' } }
       ]],
       body: po.items.map((item, index) => [
-        index + 1,
-        item.description, 
-        item.unit || 'PZA',
-        (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-        `$${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-        `$${((item.quantity || 0) * (item.price || 0)).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+        { content: index + 1, styles: { halign: 'center' } },
+        { content: item.description, styles: { halign: (item as any).textAlign || 'justify', fontStyle: (item as any).fontStyle || 'normal' } }, 
+        { content: item.unit || 'PZA', styles: { halign: 'center' } },
+        { content: (item.quantity || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }), styles: { halign: 'right' } },
+        { content: `$${(item.price || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right' } },
+        { content: `$${((item.quantity || 0) * (item.price || 0)).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, styles: { halign: 'right' } }
       ]),
       theme: 'grid',
       headStyles: { fillColor: [220, 220, 220], textColor: [0,0,0], fontStyle: 'bold', fontSize: 7 },
@@ -207,7 +211,7 @@ const downloadPDF = async (po: PurchaseOrder, quotes: Quote[]) => {
         ...justifyHooks,
         body: [
           [{ content: 'Observaciones / Instrucciones:', styles: { fontStyle: 'bold', fontSize: 8 } }],
-          [{ content: po.observations, styles: { halign: 'justify' } }]
+          [{ content: po.observations, styles: { halign: po.observationsAlign || 'justify', fontStyle: po.observationsFontStyle || 'normal' } }]
         ],
         theme: 'plain',
         styles: { fontSize: 8, overflow: 'linebreak' },
@@ -220,7 +224,7 @@ const downloadPDF = async (po: PurchaseOrder, quotes: Quote[]) => {
     const subtotal = po.items.reduce((sum, item) => sum + (item.quantity || 0) * (item.price || 0), 0);
     const discountAmount = subtotal * ((po.discountPercentage || 0) / 100);
     const subTotalAfterDiscount = subtotal - discountAmount;
-    const ivaAmount = subTotalAfterDiscount * (po.iva / 100);
+    const ivaAmount = subTotalAfterDiscount * ((po.iva ?? 16) / 100);
     const total = subTotalAfterDiscount + ivaAmount;
 
     doc.setFont("helvetica", "normal").setFontSize(9).setTextColor(0,0,0);
@@ -251,6 +255,11 @@ const downloadPDF = async (po: PurchaseOrder, quotes: Quote[]) => {
     doc.setFont("helvetica", "normal").setFontSize(9).setTextColor(0,0,0);
     doc.text('FIRMA AUTORIZADA', pageMargin + 40, signatureY + 5, { align: 'center' });
     
+    return doc;
+};
+
+const downloadPDF = async (po: PurchaseOrder, quotes: Quote[]) => {
+    const doc = generatePurchaseOrderPDFDoc(po, quotes);
     doc.save(`${po.purchaseOrderNumber}.pdf`);
 };
 

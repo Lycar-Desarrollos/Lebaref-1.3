@@ -24,12 +24,15 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useEffect, useState } from "react";
-import { Loader2, PlusCircle, Trash2, Check, ChevronsUpDown, History, FileSpreadsheet, Upload, ChevronRight, ChevronDown } from "lucide-react";
+import { Loader2, PlusCircle, Trash2, Check, ChevronsUpDown, History, FileSpreadsheet, Upload, ChevronRight, ChevronDown, Sparkles, Eye } from "lucide-react";
 import * as XLSX from "xlsx";
 import { buildTemplateRows, parseQuoteItemsRows } from "@/lib/quote-excel";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose, DialogDescription } from "@/components/ui/dialog";
 import type { Quote } from "@/components/admin/quote-manager";
-import { getValidQuoteTransitions } from "@/components/admin/quote-manager";
+import { getValidQuoteTransitions, generateQuotePDFDoc } from "@/components/admin/quote-manager";
+import { DocumentTextToolbar, GeneralDocumentToolbar, getTextAlignClass, getFontStyleClass, type ActiveTextFieldTarget } from "@/components/ui/document-text-toolbar";
+import { PdfPreviewDialog } from "@/components/ui/pdf-preview-dialog";
+import { formatStandardDocumentText, type PdfTextAlign, type PdfFontStyle } from "@/lib/pdf-text-utils";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import type { Service } from "@/components/admin/service-manager";
@@ -52,6 +55,8 @@ const quoteSubItemSchema = z.object({
   quantity: z.coerce.number().min(0.01, "Cantidad requerida."),
   price: z.coerce.number().min(0, "Precio no puede ser negativo."),
   unidad: z.string().optional(),
+  textAlign: z.enum(["justify", "left", "center", "right"]).optional(),
+  fontStyle: z.enum(["normal", "bold", "italic", "bolditalic"]).optional(),
 });
 
 const quoteItemSchema = z.object({
@@ -59,6 +64,8 @@ const quoteItemSchema = z.object({
   quantity: z.coerce.number().min(0, ""),
   price: z.coerce.number().min(0, "El precio no puede ser negativo."),
   unidad: z.string().optional(),
+  textAlign: z.enum(["justify", "left", "center", "right"]).optional(),
+  fontStyle: z.enum(["normal", "bold", "italic", "bolditalic"]).optional(),
   subItems: z.array(quoteSubItemSchema).optional(),
 });
 
@@ -80,8 +87,14 @@ const quoteFormSchema = z.object({
   expirationDate: z.string().optional(),
   rfc: z.string().optional(),
   observations: z.string().optional(),
+  observationsAlign: z.enum(["justify", "left", "center", "right"]).optional(),
+  observationsFontStyle: z.enum(["normal", "bold", "italic", "bolditalic"]).optional(),
   policies: z.string().optional(),
+  policiesAlign: z.enum(["justify", "left", "center", "right"]).optional(),
+  policiesFontStyle: z.enum(["normal", "bold", "italic", "bolditalic"]).optional(),
   paymentTerms: z.string().optional(),
+  paymentTermsAlign: z.enum(["justify", "left", "center", "right"]).optional(),
+  paymentTermsFontStyle: z.enum(["normal", "bold", "italic", "bolditalic"]).optional(),
   iva: z.coerce.number().min(0, "El IVA no puede ser negativo.").default(16),
 });
 
@@ -138,8 +151,14 @@ const defaultValues: QuoteFormValues = {
   expirationDate: formatDate(expiration),
   rfc: "",
   observations: "",
+  observationsAlign: "justify",
+  observationsFontStyle: "normal",
   policies: defaultPolicies,
+  policiesAlign: "justify",
+  policiesFontStyle: "normal",
   paymentTerms: defaultPaymentTerms,
+  paymentTermsAlign: "justify",
+  paymentTermsFontStyle: "normal",
   iva: 16,
 };
 
@@ -161,6 +180,17 @@ export function QuoteForm({
   const [isComboboxOpen, setIsComboboxOpen] = useState(false);
   const [isClientComboboxOpen, setIsClientComboboxOpen] = useState(false);
   const [expandedItems, setExpandedItems] = useState<Record<number, boolean>>({});
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [globalAlign, setGlobalAlign] = useState<PdfTextAlign>("justify");
+  const [globalFontStyle, setGlobalFontStyle] = useState<PdfFontStyle>("normal");
+  const [activeField, setActiveField] = useState<
+    | { type: "item"; index: number }
+    | { type: "subItem"; index: number; subIndex: number }
+    | { type: "observations" }
+    | { type: "policies" }
+    | { type: "paymentTerms" }
+    | null
+  >(null);
   const isAdmin = userRole === 'admin';
   const { toast } = useToast();
 
@@ -307,8 +337,14 @@ export function QuoteForm({
           expirationDate: quote.expirationDate ? new Date(quote.expirationDate).toISOString().split('T')[0] : formatDate(expiration),
           rfc: quote.rfc || "",
           observations: quote.observations || "",
+          observationsAlign: quote.observationsAlign || "justify",
+          observationsFontStyle: quote.observationsFontStyle || "normal",
           policies: quote.policies || userCustomPolicies || defaultPolicies,
+          policiesAlign: quote.policiesAlign || "justify",
+          policiesFontStyle: quote.policiesFontStyle || "normal",
           paymentTerms: quote.paymentTerms || defaultPaymentTerms,
+          paymentTermsAlign: quote.paymentTermsAlign || "justify",
+          paymentTermsFontStyle: quote.paymentTermsFontStyle || "normal",
           iva: quote.iva ?? 16,
         });
       } else {
@@ -358,7 +394,7 @@ export function QuoteForm({
   const onSubmit = async (data: QuoteFormValues) => {
     setIsSubmitting(true);
     const up = (v?: string) => (v ? v.toLocaleUpperCase('es-MX') : v || '');
-    const upperData: QuoteFormValues = {
+    const normalizedData: QuoteFormValues = {
       ...data,
       clientName: up(data.clientName),
       clientAddress: up(data.clientAddress),
@@ -369,21 +405,28 @@ export function QuoteForm({
       tipoTrabajo: up(data.tipoTrabajo),
       equipoLugar: up(data.equipoLugar),
       shortDescription: up(data.shortDescription),
-      observations: up(data.observations),
+      observations: data.observations ? up(formatStandardDocumentText(data.observations)) : up(data.observations),
       policies: up(data.policies),
       paymentTerms: up(data.paymentTerms),
-      items: (data.items || []).map(item => ({
-        ...item,
-        description: up(item.description),
-        unidad: up(item.unidad || 'PZA'),
-        subItems: (item.subItems || []).map(sub => ({
+      observationsAlign: data.observationsAlign || "justify",
+      policiesAlign: data.policiesAlign || "justify",
+      paymentTermsAlign: data.paymentTermsAlign || "justify",
+      items: (data.items || []).map((it) => ({
+        ...it,
+        description: up(formatStandardDocumentText(it.description || "")),
+        unidad: up(it.unidad || 'PZA'),
+        textAlign: it.textAlign || "justify",
+        fontStyle: it.fontStyle || "normal",
+        subItems: (it.subItems || []).map((sub) => ({
           ...sub,
-          description: up(sub.description),
+          description: up(formatStandardDocumentText(sub.description || "")),
           unidad: up(sub.unidad || 'PZA'),
+          textAlign: sub.textAlign || "justify",
+          fontStyle: sub.fontStyle || "normal",
         })),
       })),
     };
-    await onSave({ ...upperData, subtotal, total });
+    await onSave({ ...normalizedData, subtotal, total });
     setIsSubmitting(false);
     onOpenChange(false);
   };
@@ -405,12 +448,162 @@ export function QuoteForm({
 
   const quoteIdDisplay = quote?.quoteNumber ? `C01-${String(quote.quoteNumber).padStart(4, '0')}` : "Nueva Cotización";
 
+  const watchedObservations = form.watch("observations");
+  const watchedObservationsAlign = (form.watch("observationsAlign") as PdfTextAlign) || "justify";
+  const watchedObservationsFontStyle = (form.watch("observationsFontStyle") as PdfFontStyle) || "normal";
+  const watchedPolicies = form.watch("policies");
+  const watchedPoliciesAlign = (form.watch("policiesAlign") as PdfTextAlign) || "justify";
+  const watchedPoliciesFontStyle = (form.watch("policiesFontStyle") as PdfFontStyle) || "normal";
+  const watchedPaymentTerms = form.watch("paymentTerms");
+  const watchedPaymentTermsAlign = (form.watch("paymentTermsAlign") as PdfTextAlign) || "justify";
+  const watchedPaymentTermsFontStyle = (form.watch("paymentTermsFontStyle") as PdfFontStyle) || "normal";
+
+  const activeTarget: ActiveTextFieldTarget | null = (() => {
+    if (!activeField) return null;
+    if (activeField.type === "item") {
+      const idx = activeField.index;
+      const it = items?.[idx];
+      if (!it) return null;
+      return {
+        id: `item-${idx}`,
+        label: `Partida #${idx + 1}`,
+        getValue: () => it.description || "",
+        setValue: (val) => form.setValue(`items.${idx}.description`, val, { shouldDirty: true }),
+        getAlign: () => (it.textAlign as PdfTextAlign) || "justify",
+        setAlign: (al) => form.setValue(`items.${idx}.textAlign`, al, { shouldDirty: true }),
+        getFontStyle: () => (it.fontStyle as PdfFontStyle) || "normal",
+        setFontStyle: (st) => form.setValue(`items.${idx}.fontStyle`, st, { shouldDirty: true }),
+      };
+    }
+    if (activeField.type === "subItem") {
+      const { index: idx, subIndex: sIdx } = activeField;
+      const sub = items?.[idx]?.subItems?.[sIdx];
+      if (!sub) return null;
+      return {
+        id: `sub-${idx}-${sIdx}`,
+        label: `Sub-partida ${idx + 1}.${sIdx + 1}`,
+        getValue: () => sub.description || "",
+        setValue: (val) => form.setValue(`items.${idx}.subItems.${sIdx}.description`, val, { shouldDirty: true }),
+        getAlign: () => (sub.textAlign as PdfTextAlign) || "justify",
+        setAlign: (al) => form.setValue(`items.${idx}.subItems.${sIdx}.textAlign`, al, { shouldDirty: true }),
+        getFontStyle: () => (sub.fontStyle as PdfFontStyle) || "normal",
+        setFontStyle: (st) => form.setValue(`items.${idx}.subItems.${sIdx}.fontStyle`, st, { shouldDirty: true }),
+      };
+    }
+    if (activeField.type === "observations") {
+      return {
+        id: "observations",
+        label: "Comentarios y Diagnóstico",
+        getValue: () => watchedObservations || "",
+        setValue: (val) => form.setValue("observations", val, { shouldDirty: true }),
+        getAlign: () => watchedObservationsAlign,
+        setAlign: (al) => form.setValue("observationsAlign", al, { shouldDirty: true }),
+        getFontStyle: () => watchedObservationsFontStyle,
+        setFontStyle: (st) => form.setValue("observationsFontStyle", st, { shouldDirty: true }),
+      };
+    }
+    if (activeField.type === "policies") {
+      return {
+        id: "policies",
+        label: "Garantías",
+        getValue: () => watchedPolicies || "",
+        setValue: (val) => form.setValue("policies", val, { shouldDirty: true }),
+        getAlign: () => watchedPoliciesAlign,
+        setAlign: (al) => form.setValue("policiesAlign", al, { shouldDirty: true }),
+        getFontStyle: () => watchedPoliciesFontStyle,
+        setFontStyle: (st) => form.setValue("policiesFontStyle", st, { shouldDirty: true }),
+      };
+    }
+    if (activeField.type === "paymentTerms") {
+      return {
+        id: "paymentTerms",
+        label: "Condiciones de Pago",
+        getValue: () => watchedPaymentTerms || "",
+        setValue: (val) => form.setValue("paymentTerms", val, { shouldDirty: true }),
+        getAlign: () => watchedPaymentTermsAlign,
+        setAlign: (al) => form.setValue("paymentTermsAlign", al, { shouldDirty: true }),
+        getFontStyle: () => watchedPaymentTermsFontStyle,
+        setFontStyle: (st) => form.setValue("paymentTermsFontStyle", st, { shouldDirty: true }),
+      };
+    }
+    return null;
+  })();
+
+  const handleGlobalAlignChange = (newAlign: PdfTextAlign) => {
+    setGlobalAlign(newAlign);
+    const currentItems = form.getValues("items") || [];
+    form.setValue(
+      "items",
+      currentItems.map((it) => ({
+        ...it,
+        textAlign: newAlign,
+        subItems: (it.subItems || []).map((sub) => ({ ...sub, textAlign: newAlign })),
+      })),
+      { shouldDirty: true }
+    );
+    form.setValue("observationsAlign", newAlign, { shouldDirty: true });
+    form.setValue("policiesAlign", newAlign, { shouldDirty: true });
+    form.setValue("paymentTermsAlign", newAlign, { shouldDirty: true });
+  };
+
+  const handleGlobalFontStyleChange = (newStyle: PdfFontStyle) => {
+    setGlobalFontStyle(newStyle);
+    const currentItems = form.getValues("items") || [];
+    form.setValue(
+      "items",
+      currentItems.map((it) => ({
+        ...it,
+        fontStyle: newStyle,
+        subItems: (it.subItems || []).map((sub) => ({ ...sub, fontStyle: newStyle })),
+      })),
+      { shouldDirty: true }
+    );
+    form.setValue("observationsFontStyle", newStyle, { shouldDirty: true });
+  };
+
+  const handleFormatAllStandard = () => {
+    setGlobalAlign("justify");
+    const currentItems = form.getValues("items") || [];
+    const normalized = currentItems.map((it) => ({
+      ...it,
+      description: formatStandardDocumentText(it.description || ""),
+      textAlign: "justify" as const,
+      subItems: (it.subItems || []).map((sub) => ({
+        ...sub,
+        description: formatStandardDocumentText(sub.description || ""),
+        textAlign: "justify" as const,
+      })),
+    }));
+    form.setValue("items", normalized, { shouldDirty: true });
+    const obs = form.getValues("observations");
+    if (obs) form.setValue("observations", formatStandardDocumentText(obs), { shouldDirty: true });
+    form.setValue("observationsAlign", "justify", { shouldDirty: true });
+    form.setValue("policiesAlign", "justify", { shouldDirty: true });
+    form.setValue("paymentTermsAlign", "justify", { shouldDirty: true });
+    toast({
+      title: "Formato Estándar Aplicado a Todo el Documento",
+      description: "Todas las partidas, sub-partidas y textos han sido acomodados y justificados bajo el estándar LEBAREF.",
+    });
+  };
+
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-[95vw] lg:max-w-[1200px] p-0">
-        <DialogHeader className="p-6 pb-0">
-          <DialogTitle>{quote?.id ? `Editar Cotización #${quoteIdDisplay}` : "Crear Nueva Cotización"}</DialogTitle>
-          <DialogDescription>Complete los detalles para generar el documento de cotización.</DialogDescription>
+        <DialogHeader className="p-6 pb-0 flex flex-row items-start justify-between gap-4 pr-12">
+          <div>
+            <DialogTitle>{quote?.id ? `Editar Cotización #${quoteIdDisplay}` : "Crear Nueva Cotización"}</DialogTitle>
+            <DialogDescription>Complete los detalles para generar el documento de cotización.</DialogDescription>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="gap-1.5 border-blue-300 text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-400 shrink-0"
+            onClick={() => setIsPreviewOpen(true)}
+          >
+            <Eye className="h-4 w-4" />
+            Vista Previa del Documento (PDF)
+          </Button>
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="flex flex-col">
@@ -581,11 +774,29 @@ export function QuoteForm({
                 </div>
               </div>
 
+              {/* Barra General de Formato y Acomodo del Documento (Fija arriba al desplazarse) */}
+              <GeneralDocumentToolbar
+                activeTarget={activeTarget}
+                onClearActiveTarget={() => setActiveField(null)}
+                globalAlign={globalAlign}
+                onGlobalAlignChange={handleGlobalAlignChange}
+                globalFontStyle={globalFontStyle}
+                onGlobalFontStyleChange={handleGlobalFontStyleChange}
+                onFormatAllStandard={handleFormatAllStandard}
+              />
+
               {/* Items Section */}
               <div className="border p-4 rounded-lg">
-                <div className="flex items-center justify-between mb-4">
-                  <h3 className="text-lg font-medium">Partidas de la Cotización</h3>
-                  <span className="text-xs text-muted-foreground bg-muted px-2 py-1 rounded-full">{fields.length} partida(s)</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                  <div>
+                    <h3 className="text-lg font-medium">Partidas de la Cotización</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Haz clic en cualquier partida o sub-partida y usa la <strong>Barra General de Formato</strong> superior para cambiar su alineación, viñetas o acomodo.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-muted-foreground bg-muted px-2 py-1 rounded-full">{fields.length} partida(s)</span>
+                  </div>
                 </div>
 
                 {/* Column headers */}
@@ -631,18 +842,32 @@ export function QuoteForm({
                           </button>
 
                           {/* Descripción */}
-                          <FormField name={`items.${index}.description`} control={form.control} render={({ field }) => (
+                          <FormField name={`items.${index}.description`} control={form.control} render={({ field }) => {
+                            const isFocused = activeField?.type === "item" && activeField.index === index;
+                            return (
                             <FormItem className="flex-grow min-w-0">
-                              <FormLabel className="text-xs">Descripción</FormLabel>
+                              <FormLabel className="text-xs">Descripción de Partida #{index + 1}</FormLabel>
                               <FormControl>
                                 <Textarea
-                                  placeholder="Descripción de la partida"
-                                  className="min-h-[38px] h-9 resize-y py-1.5 font-medium"
+                                  placeholder="Descripción detallada de la partida (usa Enter para párrafos o viñetas)..."
+                                  onFocus={() => setActiveField({ type: "item", index })}
+                                  className={cn(
+                                    "min-h-[56px] resize-y py-2 leading-relaxed transition-shadow text-justify",
+                                    isFocused && "ring-2 ring-blue-500/40 border-blue-400"
+                                  )}
                                   {...field}
+                                  onBlur={(e) => {
+                                    field.onBlur();
+                                    const formatted = formatStandardDocumentText(e.target.value || "");
+                                    if (formatted !== e.target.value) {
+                                      field.onChange(formatted);
+                                    }
+                                  }}
                                 />
                               </FormControl>
                             </FormItem>
-                          )} />
+                            );
+                          }} />
 
                           {/* Unidad - solo si no tiene sub-partidas */}
                           <FormField name={`items.${index}.unidad`} control={form.control} render={({ field }) => (
@@ -728,15 +953,35 @@ export function QuoteForm({
                             )}
 
                             <div className="space-y-2">
-                              {(watchedItem?.subItems || []).map((_, sIdx) => (
-                                <div key={sIdx} className="flex items-center gap-2 pl-2 border-l-2 border-blue-300">
+                              {(watchedItem?.subItems || []).map((watchedSub, sIdx) => {
+                                const isSubFocused = activeField?.type === "subItem" && activeField.index === index && activeField.subIndex === sIdx;
+                                return (
+                                <div key={sIdx} className="flex items-start gap-2 pl-2 border-l-2 border-blue-300">
+                                  <span className="text-[11px] font-mono font-semibold text-blue-700 pt-2.5 w-7 shrink-0">
+                                    {index + 1}.{sIdx + 1}
+                                  </span>
                                   <FormField
                                     name={`items.${index}.subItems.${sIdx}.description`}
                                     control={form.control}
                                     render={({ field }) => (
                                       <FormItem className="flex-grow min-w-0">
                                         <FormControl>
-                                          <Textarea placeholder="Descripción de la sub-partida" className="min-h-[36px] h-9 resize-y py-1.5 text-sm" {...field} />
+                                          <Textarea
+                                            placeholder="Descripción de la sub-partida"
+                                            onFocus={() => setActiveField({ type: "subItem", index, subIndex: sIdx })}
+                                            className={cn(
+                                              "min-h-[42px] resize-y py-1.5 text-sm leading-relaxed transition-shadow text-justify",
+                                              isSubFocused && "ring-2 ring-blue-500/40 border-blue-400"
+                                            )}
+                                            {...field}
+                                            onBlur={(e) => {
+                                              field.onBlur();
+                                              const formatted = formatStandardDocumentText(e.target.value || "");
+                                              if (formatted !== e.target.value) {
+                                                field.onChange(formatted);
+                                              }
+                                            }}
+                                          />
                                         </FormControl>
                                       </FormItem>
                                     )}
@@ -781,7 +1026,8 @@ export function QuoteForm({
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </Button>
                                 </div>
-                              ))}
+                                );
+                              })}
                             </div>
 
 
@@ -909,17 +1155,34 @@ export function QuoteForm({
               {/* Notes and Totals */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div className="space-y-4">
-                  <FormField name="observations" control={form.control} render={({ field }) => (
+                  <FormField name="observations" control={form.control} render={({ field }) => {
+                    const isObsFocused = activeField?.type === "observations";
+                    return (
                     <FormItem>
                         <FormLabel>Comentarios y Diagnóstico</FormLabel>
-                        <FormControl><Textarea placeholder="Añadir notas u observaciones específicas para esta cotización..." className="min-h-[100px]" {...field} /></FormControl>
+                        <FormControl>
+                          <Textarea
+                            placeholder="Añadir notas u observaciones específicas para esta cotización..."
+                            onFocus={() => setActiveField({ type: "observations" })}
+                            className={cn(
+                              "min-h-[100px] leading-relaxed transition-shadow",
+                              isObsFocused && "ring-2 ring-blue-500/40 border-blue-400",
+                              getTextAlignClass(watchedObservationsAlign),
+                              getFontStyleClass(watchedObservationsFontStyle)
+                            )}
+                            {...field}
+                          />
+                        </FormControl>
                         <FormMessage />
                     </FormItem>
-                  )} />
-                  <FormField name="policies" control={form.control} render={({ field }) => (
+                    );
+                  }} />
+                  <FormField name="policies" control={form.control} render={({ field }) => {
+                    const isPolFocused = activeField?.type === "policies";
+                    return (
                     <FormItem>
-                        <div className="flex items-center justify-between">
-                          <FormLabel>Garantías</FormLabel>
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <FormLabel className="m-0">Garantías</FormLabel>
                           <div className="flex items-center gap-1">
                             <Button
                               type="button"
@@ -973,17 +1236,45 @@ export function QuoteForm({
                             </Button>
                           </div>
                         </div>
-                        <FormControl><Textarea placeholder="Describa las garantías del servicio o producto..." className="min-h-[100px]" {...field} /></FormControl>
+                        <FormControl>
+                          <Textarea
+                            placeholder="Describa las garantías del servicio o producto..."
+                            onFocus={() => setActiveField({ type: "policies" })}
+                            className={cn(
+                              "min-h-[100px] leading-relaxed transition-shadow",
+                              isPolFocused && "ring-2 ring-blue-500/40 border-blue-400",
+                              getTextAlignClass(watchedPoliciesAlign),
+                              getFontStyleClass(watchedPoliciesFontStyle)
+                            )}
+                            {...field}
+                          />
+                        </FormControl>
                         <FormMessage />
                     </FormItem>
-                  )} />
-                  <FormField name="paymentTerms" control={form.control} render={({ field }) => (
+                    );
+                  }} />
+                  <FormField name="paymentTerms" control={form.control} render={({ field }) => {
+                    const isPayFocused = activeField?.type === "paymentTerms";
+                    return (
                     <FormItem>
                         <FormLabel>Condiciones de Pago</FormLabel>
-                        <FormControl><Textarea className="min-h-[100px]" {...field} disabled={!isAdmin} /></FormControl>
+                        <FormControl>
+                          <Textarea
+                            onFocus={() => setActiveField({ type: "paymentTerms" })}
+                            className={cn(
+                              "min-h-[100px] leading-relaxed transition-shadow",
+                              isPayFocused && "ring-2 ring-blue-500/40 border-blue-400",
+                              getTextAlignClass(watchedPaymentTermsAlign),
+                              getFontStyleClass(watchedPaymentTermsFontStyle)
+                            )}
+                            {...field}
+                            disabled={!isAdmin}
+                          />
+                        </FormControl>
                         <FormMessage />
                     </FormItem>
-                  )} />
+                    );
+                  }} />
                 </div>
                 
                 <div className="flex flex-col justify-between p-4 bg-muted/50 rounded-lg">
@@ -1070,15 +1361,84 @@ export function QuoteForm({
               )}
             </div>
 
-            <DialogFooter className="p-6 bg-muted/30 border-t mt-6">
-                <DialogClose asChild><Button type="button" variant="ghost">Cancelar</Button></DialogClose>
-              <Button type="submit" disabled={isSubmitting}>
-                {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Guardar Cotización
+            <DialogFooter className="p-6 bg-muted/30 border-t mt-6 flex flex-wrap items-center justify-between gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="gap-1.5 border-blue-300 text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-400 mr-auto"
+                onClick={() => setIsPreviewOpen(true)}
+              >
+                <Eye className="h-4 w-4" />
+                Vista Previa del Documento (PDF)
               </Button>
+              <div className="flex items-center gap-2">
+                <DialogClose asChild><Button type="button" variant="ghost">Cancelar</Button></DialogClose>
+                <Button type="submit" disabled={isSubmitting}>
+                  {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  Guardar Cotización
+                </Button>
+              </div>
             </DialogFooter>
           </form>
         </Form>
+
+        <PdfPreviewDialog
+          isOpen={isPreviewOpen}
+          onOpenChange={setIsPreviewOpen}
+          title={`Vista Previa — Cotización ${quoteIdDisplay}`}
+          fileName={`${quote?.quoteNumber || "BORRADOR-COT"}.pdf`}
+          generateDoc={() => {
+            const vals = form.getValues();
+            return generateQuotePDFDoc({
+              id: quote?.id || "preview",
+              quoteNumber: quote?.quoteNumber || "COT-VISTA-PREVIA",
+              userId: quote?.userId || user?.uid || "",
+              clientName: vals.clientName || "CLIENTE DE EJEMPLO",
+              clientPhone: vals.clientPhone || "",
+              clientEmail: vals.clientEmail || "",
+              clientAddress: vals.clientAddress || "",
+              serviceAddress: vals.serviceAddress || "",
+              responsable: vals.responsable || "",
+              hideClientPhone: vals.hideClientPhone || false,
+              date: vals.date || formatDate(new Date()),
+              expirationDate: vals.expirationDate || formatDate(expiration),
+              status: vals.status || "Borrador",
+              tipoServicio: vals.tipoServicio || "",
+              tipoTrabajo: vals.tipoTrabajo || "",
+              equipoLugar: vals.equipoLugar || "",
+              shortDescription: vals.shortDescription || "",
+              rfc: vals.rfc || "",
+              items: (vals.items || []).map((it) => ({
+                description: formatStandardDocumentText(it.description || ""),
+                quantity: Number(it.quantity) || 0,
+                price: Number(it.price) || 0,
+                unidad: it.unidad || "PZA",
+                textAlign: "justify",
+                fontStyle: "normal",
+                subItems: (it.subItems || []).map((s) => ({
+                  description: formatStandardDocumentText(s.description || ""),
+                  quantity: Number(s.quantity) || 0,
+                  price: Number(s.price) || 0,
+                  unidad: s.unidad || "PZA",
+                  textAlign: "justify",
+                  fontStyle: "normal",
+                })),
+              })),
+              observations: formatStandardDocumentText(vals.observations || ""),
+              observationsAlign: "justify",
+              observationsFontStyle: "normal",
+              policies: vals.policies || "",
+              policiesAlign: "justify",
+              policiesFontStyle: "normal",
+              paymentTerms: vals.paymentTerms || "",
+              paymentTermsAlign: "justify",
+              paymentTermsFontStyle: "normal",
+              iva: Number(vals.iva) ?? 16,
+              subtotal,
+              total,
+            });
+          }}
+        />
       </DialogContent>
     </Dialog>
   );

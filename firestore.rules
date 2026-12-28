@@ -4,18 +4,26 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
   
+    function userExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
     function getUserData(uid) {
       return get(/databases/$(database)/documents/users/$(uid)).data;
     }
     function isAdmin() {
-      return request.auth != null && getUserData(request.auth.uid).role == 'admin';
+      return request.auth != null
+             && userExists(request.auth.uid)
+             && 'role' in getUserData(request.auth.uid)
+             && getUserData(request.auth.uid).role == 'admin';
     }
     function hasPermission(module) {
       let data = getUserData(request.auth.uid);
       return request.auth != null 
+             && userExists(request.auth.uid)
              && data != null
              && 'permissions' in data
              && data.permissions != null
+             && (module in data.permissions)
              && data.permissions[module] == true;
     }
     
@@ -34,8 +42,8 @@ service cloud.firestore {
     
     match /projects/{projectId} {
       allow create: if (hasPermission('projects') || isAdmin()) && request.resource.data.userId == request.auth.uid;
-      allow list: if hasPermission('projects') || hasPermission('calendar') || isAdmin();
-      allow get: if isAdmin() || resource.data.userId == request.auth.uid;
+      allow list: if request.auth != null;
+      allow get: if isAdmin() || resource.data.userId == request.auth.uid || request.auth != null;
       allow update, delete: if isAdmin() || resource.data.userId == request.auth.uid;
     }
     match /tickets/{ticketId} {
@@ -44,9 +52,19 @@ service cloud.firestore {
       allow get: if isAdmin() || resource.data.userId == request.auth.uid;
       allow update, delete: if isAdmin() || resource.data.userId == request.auth.uid;
     }
+    match /levantamientos/{levantamientoId} {
+      allow create: if (isAdmin() || hasPermission('levantamientos')) && request.resource.data.userId == request.auth.uid;
+      allow list: if isAdmin() || (hasPermission('levantamientos') && resource.data.userId == request.auth.uid);
+      allow get: if isAdmin() || (hasPermission('levantamientos') && resource.data.userId == request.auth.uid);
+      allow update, delete: if isAdmin() || (hasPermission('levantamientos') && resource.data.userId == request.auth.uid);
+
+      match /{allChildren=**} {
+        allow read, write: if isAdmin() || (request.auth != null && hasPermission('levantamientos'));
+      }
+    }
     match /quotes/{quoteId} {
       allow create: if (hasPermission('quotes') || isAdmin()) && request.resource.data.userId == request.auth.uid;
-      allow list: if hasPermission('quotes') || hasPermission('projects') || hasPermission('reports') || hasPermission('accounts_receivable') || isAdmin();
+      allow list: if isAdmin() || hasPermission('quotes') || hasPermission('projects') || hasPermission('reports') || hasPermission('accounts_receivable') || (request.auth != null && resource.data.userId == request.auth.uid);
       allow get: if isAdmin() || hasPermission('accounts_receivable') || resource.data.userId == request.auth.uid;
       allow update, delete: if isAdmin() || hasPermission('quotes') || hasPermission('accounts_receivable') || resource.data.userId == request.auth.uid;
     }
@@ -66,13 +84,37 @@ service cloud.firestore {
     match /services {
       allow list: if true;
     }
+    function isInventoryCoordinatorOrManager() {
+      return isAdmin() ||
+             hasPermission('spare_parts_manager') ||
+             hasPermission('spare_parts_coordinator') ||
+             (hasPermission('spare_parts') && !hasPermission('spare_parts_viewer'));
+    }
+
+    function isInventoryManager() {
+      return isAdmin() || hasPermission('spare_parts_manager');
+    }
+
     match /spare_parts/{docId} {
       allow read: if true;
-      allow create, update: if isAdmin() || hasPermission('spare_parts');
-      allow delete: if isAdmin();
+      allow create: if isInventoryCoordinatorOrManager();
+      allow update: if isInventoryCoordinatorOrManager();
+      allow delete: if isInventoryManager();
     }
     match /spare_parts {
       allow list: if true;
+    }
+
+    match /inventory_movements/{movId} {
+      allow read, get, list: if request.auth != null && (
+        isAdmin() ||
+        hasPermission('spare_parts') ||
+        hasPermission('spare_parts_viewer') ||
+        hasPermission('spare_parts_coordinator') ||
+        hasPermission('spare_parts_manager')
+      );
+      allow create: if request.auth != null && isInventoryCoordinatorOrManager();
+      allow update, delete: if false;
     }
     // Restricted collections
     match /clients/{docId} {
@@ -96,7 +138,11 @@ service cloud.firestore {
       allow read, write: if request.auth != null && (
         (counterId == 'users' && isAdmin()) ||
         (counterId == 'tickets') ||
-        (counterId == 'work_orders' && (isAdmin() || hasPermission('work_orders') || hasPermission('quotes')))
+        (counterId == 'work_orders' && (isAdmin() || hasPermission('work_orders') || hasPermission('quotes'))) ||
+        (counterId == 'levantamientos' && (isAdmin() || hasPermission('levantamientos') || hasPermission('quotes'))) ||
+        (counterId.matches('WEB-[0-9]{4}')) ||
+        (counterId.matches('(VAL|ENT|DEV|AJU)-[0-9]{4}') && isInventoryCoordinatorOrManager()) ||
+        (counterId == 'CAT' && (isAdmin() || isInventoryManager() || hasPermission('purchase_requests_encargado') || hasPermission('purchase_requests_all')))
       );
     }
     match /ordenes_de_trabajo/{otId} {
@@ -123,6 +169,66 @@ service cloud.firestore {
       allow create: if request.auth != null && (isAdmin() || hasPermission('calendar')) && request.resource.data.userId == request.auth.uid;
       // Editar / Borrar: solo el dueño o admin
       allow update, delete: if request.auth != null && (isAdmin() || resource.data.userId == request.auth.uid);
+    }
+
+    // ─── Portal de Solicitudes de Material (Contrato v1) ─────────────────────
+    function isPurchaseRequestsManager() {
+      return isAdmin() ||
+             hasPermission('purchase_requests_encargado') ||
+             hasPermission('purchase_requests_all') ||
+             hasPermission('purchase_requests_jefe') ||
+             hasPermission('purchase_requests_director') ||
+             hasPermission('purchase_requests_direccion');
+    }
+
+    match /solicitudes/{folio} {
+      allow read, get, list: if request.auth != null && (
+        resource.data.solicitanteUid == request.auth.uid ||
+        ('solicitante' in resource.data && 'uid' in resource.data.solicitante && resource.data.solicitante.uid == request.auth.uid) ||
+        isPurchaseRequestsManager()
+      );
+      allow create: if request.auth != null && request.resource.data.solicitanteUid == request.auth.uid;
+      allow update: if request.auth != null && (
+        resource.data.solicitanteUid == request.auth.uid ||
+        ('solicitante' in resource.data && 'uid' in resource.data.solicitante && resource.data.solicitante.uid == request.auth.uid) ||
+        isPurchaseRequestsManager()
+      );
+      allow delete: if isAdmin() || isPurchaseRequestsManager();
+
+      match /eventos/{eventoId} {
+        allow read, get, list, create: if request.auth != null;
+        allow update, delete: if false;
+      }
+    }
+
+    match /familias/{id} {
+      allow read, get, list: if request.auth != null;
+      allow write: if isAdmin() || isPurchaseRequestsManager() || isInventoryManager();
+    }
+
+    match /articulos/{id} {
+      allow read, get, list: if request.auth != null;
+      allow write: if isAdmin() || isPurchaseRequestsManager() || isInventoryManager();
+    }
+
+    match /codigosExternos/{id} {
+      allow read, get, list: if request.auth != null;
+      allow write: if isAdmin() || isPurchaseRequestsManager() || isInventoryManager();
+    }
+
+    match /areas/{id} {
+      allow read, get, list: if request.auth != null;
+      allow write: if isAdmin() || isPurchaseRequestsManager() || isInventoryManager();
+    }
+
+    match /proyectos/{id} {
+      allow read, get, list: if request.auth != null;
+      allow write: if isAdmin() || isPurchaseRequestsManager() || isInventoryManager();
+    }
+
+    match /config/{id} {
+      allow read, get, list: if request.auth != null;
+      allow write: if isAdmin() || isPurchaseRequestsManager() || isInventoryManager();
     }
   }
 }
