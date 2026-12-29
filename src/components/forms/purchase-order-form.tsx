@@ -566,16 +566,7 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
               </div>
             </div>
 
-            <DialogFooter className="p-6 bg-muted/30 border-t mt-6 flex flex-wrap items-center justify-between gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                className="gap-1.5 border-blue-300 text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-400 mr-auto"
-                onClick={() => setIsPreviewOpen(true)}
-              >
-                <Eye className="h-4 w-4" />
-                Vista Previa del Documento (PDF)
-              </Button>
+            <DialogFooter className="p-6 bg-muted/30 border-t mt-6 flex flex-wrap items-center justify-end gap-2">
               <div className="flex items-center gap-2">
                 <DialogClose asChild><Button type="button" variant="ghost">Cancelar</Button></DialogClose>
                 <Button type="submit" disabled={isSubmitting}>

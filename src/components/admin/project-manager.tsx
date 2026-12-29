@@ -641,16 +641,16 @@ export function ProjectManager() {
 
   return (
     <div>
-        <div className="flex justify-between items-center mb-4">
-            <div className="flex items-center gap-2">
-                <Input placeholder="Buscar por cliente o descripción..." value={filter} onChange={(e) => setFilter(e.target.value)} className="max-w-sm"/>
+        <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                <Input placeholder="Buscar por cliente o descripción..." value={filter} onChange={(e) => setFilter(e.target.value)} className="w-full sm:max-w-sm"/>
                 <Popover>
                     <PopoverTrigger asChild>
                         <Button
                             id="date"
                             variant={"outline"}
                             className={cn(
-                                "w-[300px] justify-start text-left font-normal",
+                                "w-full sm:w-[240px] justify-start text-left font-normal",
                                 !date && "text-muted-foreground"
                             )}
                         >
@@ -734,7 +734,7 @@ export function ProjectManager() {
             </div>
             <Button onClick={() => { setSelectedProject(null); setIsFormOpen(true);}}><PlusCircle className="mr-2 h-4 w-4" /> Crear Proyecto</Button>
         </div>
-        <div className="rounded-md border">
+        <div className="rounded-md border overflow-x-auto">
             <Table>
                 <TableHeader>{table.getHeaderGroups().map(headerGroup => (<TableRow key={headerGroup.id}>{headerGroup.headers.map(header => <TableHead key={header.id}>{flexRender(header.column.columnDef.header, header.getContext())}</TableHead>)}</TableRow>))}</TableHeader>
                 <TableBody>

@@ -11,9 +11,10 @@ import { getAutoTableJustifyHooks } from "@/lib/pdf-text-utils";
 import { LOGO_BASE64 } from "@/lib/logo-base64";
 import { computeItemsSubtotal } from "@/lib/quote-excel";
 import {
-  buildQuotesReportWorkbook,
+  buildQuotesReportXlsxBytes,
   filterQuotesByRange,
   parseQuoteDate,
+  type ReportUserDirectoryEntry,
 } from "@/lib/quotes-report-excel";
 import { compareLebarefFolios } from "@/lib/folio-utils";
 
@@ -695,6 +696,9 @@ export function buildEmailPayloadForReport({
   isAdmin,
   attachPdf,
   attachExcel,
+  currentUserUid,
+  currentUserProfile,
+  usersDirectory,
 }: {
   reportType: ReportType;
   range?: DateRange;
@@ -706,6 +710,9 @@ export function buildEmailPayloadForReport({
   isAdmin: boolean;
   attachPdf: boolean;
   attachExcel: boolean;
+  currentUserUid?: string;
+  currentUserProfile?: ReportUserDirectoryEntry | null;
+  usersDirectory?: ReportUserDirectoryEntry[];
 }) {
   const periodLabel = formatRangeLabel(range);
 
@@ -759,6 +766,7 @@ export function buildEmailPayloadForReport({
   let generatedPdfDoc: { doc: jsPDF; fileName: string } | null = null;
   let generatedWorkbook: { workbook: XLSX.WorkBook; fileName: string } | null =
     null;
+  let generatedXlsxBytes: { bytes: Uint8Array; fileName: string } | null = null;
 
   if (attachPdf) {
     generatedPdfDoc =
@@ -788,34 +796,51 @@ export function buildEmailPayloadForReport({
         range,
         selectedClient
       );
+      const xlsxBase64 = XLSX.write(generatedWorkbook.workbook, {
+        bookType: "xlsx",
+        type: "base64",
+      });
+      attachments.push({
+        filename: generatedWorkbook.fileName,
+        contentBase64: xlsxBase64,
+        contentType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
     } else if (reportType === "purchases") {
       generatedWorkbook = buildComprasWorkbook(
         unifiedCompras,
         range,
         selectedSupplier
       );
+      const xlsxBase64 = XLSX.write(generatedWorkbook.workbook, {
+        bookType: "xlsx",
+        type: "base64",
+      });
+      attachments.push({
+        filename: generatedWorkbook.fileName,
+        contentBase64: xlsxBase64,
+        contentType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
     } else {
-      const baseFiltered =
-        quoteStatusFilter && quoteStatusFilter !== "ALL"
-          ? visibleQuotes.filter((q) => q.status === quoteStatusFilter)
-          : visibleQuotes;
-      generatedWorkbook = buildQuotesReportWorkbook(
-        baseFiltered,
+      const { bytes, fileName } = buildQuotesReportXlsxBytes(visibleQuotes, {
         isAdmin,
         range,
-        selectedClient || null
-      );
+        selectedClient: selectedClient || null,
+        statusFilter: quoteStatusFilter || "ALL",
+        currentUserUid,
+        currentUserProfile,
+        usersDirectory: isAdmin ? usersDirectory : undefined,
+      });
+      generatedXlsxBytes = { bytes, fileName };
+      const bufferCopy = bytes.slice().buffer;
+      attachments.push({
+        filename: fileName,
+        contentBase64: arrayBufferToBase64(bufferCopy),
+        contentType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
     }
-    const xlsxBase64 = XLSX.write(generatedWorkbook.workbook, {
-      bookType: "xlsx",
-      type: "base64",
-    });
-    attachments.push({
-      filename: generatedWorkbook.fileName,
-      contentBase64: xlsxBase64,
-      contentType:
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    });
   }
 
   return {
@@ -827,5 +852,6 @@ export function buildEmailPayloadForReport({
     attachments,
     generatedPdfDoc,
     generatedWorkbook,
+    generatedXlsxBytes,
   };
 }

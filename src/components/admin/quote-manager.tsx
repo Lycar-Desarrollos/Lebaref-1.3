@@ -1574,13 +1574,13 @@ export function QuoteManager() {
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-4">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
             <Input
               placeholder="Buscar por ID, cliente, responsable, depto, concepto..."
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              className="max-w-md w-80"
+              className="w-full sm:w-64 lg:w-72 max-w-full"
             />
             <Popover>
                 <PopoverTrigger asChild>
@@ -1588,7 +1588,7 @@ export function QuoteManager() {
                         id="date"
                         variant={"outline"}
                         className={cn(
-                            "w-[300px] justify-start text-left font-normal",
+                            "w-full sm:w-[240px] justify-start text-left font-normal",
                             !date && "text-muted-foreground"
                         )}
                     >
@@ -1671,8 +1671,40 @@ export function QuoteManager() {
                 </TooltipProvider>
             )}
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={() => downloadQuotesReportExcel(quotes, role === 'admin', date)} disabled={quotes.length === 0}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() =>
+              downloadQuotesReportExcel(quotes, role === 'admin', date, null, {
+                statusFilter:
+                  (table.getColumn('status')?.getFilterValue() as string) || 'ALL',
+                currentUserUid: user?.uid,
+                currentUserProfile:
+                  user && userProfile
+                    ? {
+                        uid: user.uid,
+                        userCode: userProfile.userCode,
+                        displayName: userProfile.displayName,
+                        name: userProfile.name,
+                        department: userProfile.department,
+                        role: userProfile.role,
+                      }
+                    : null,
+                usersDirectory:
+                  role === 'admin'
+                    ? usersList.map((u) => ({
+                        uid: u.uid,
+                        userCode: u.userCode,
+                        displayName: u.displayName,
+                        name: u.name,
+                        department: u.department,
+                        role: u.role,
+                      }))
+                    : undefined,
+              })
+            }
+            disabled={quotes.length === 0}
+          >
             <Download className="mr-2 h-4 w-4" /> {role === 'admin' ? 'Descargar todas las cotizaciones' : 'Descargar mis cotizaciones'}{date?.from ? ' (rango seleccionado)' : ''}
           </Button>
           <Button onClick={() => { setSelectedQuote(null); setIsFormOpen(true); }}>
@@ -1680,7 +1712,7 @@ export function QuoteManager() {
           </Button>
         </div>
       </div>
-      <div className="rounded-md border">
+      <div className="rounded-md border overflow-x-auto">
         <Table>
           <TableHeader>
             {table.getHeaderGroups().map((headerGroup) => (

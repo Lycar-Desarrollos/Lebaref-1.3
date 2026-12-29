@@ -28,6 +28,7 @@ import {
   buildEmailPayloadForReport,
   unifyComprasRecords,
 } from "@/lib/reports-engine";
+import type { ReportUserDirectoryEntry } from "@/lib/quotes-report-excel";
 import { dispatchCorporateReportEmail } from "@/lib/report-mailer";
 
 export const runtime = "nodejs";
@@ -129,8 +130,18 @@ async function runDueSchedules(req: Request) {
   };
   const dueQueue: QueuedJob[] = [];
 
+  const allUsersDirectory: ReportUserDirectoryEntry[] = [];
+
   usersSnap.forEach((userDoc) => {
     const data = userDoc.data();
+    allUsersDirectory.push({
+      uid: userDoc.id,
+      userCode: data.userCode,
+      displayName: data.displayName,
+      name: data.name,
+      department: data.department,
+      role: data.role,
+    });
     const schedules: ReportScheduleConfig[] = Array.isArray(data.reportSchedules)
       ? data.reportSchedules
       : [];
@@ -235,6 +246,14 @@ async function runDueSchedules(req: Request) {
 
     const sched = job.schedule;
     const dynamicRange = resolveScheduleDateRange(sched, new Date(now));
+    const currentUserProfile: ReportUserDirectoryEntry = {
+      uid: job.uid,
+      userCode: userEntry.data.userCode,
+      displayName: userEntry.data.displayName,
+      name: userEntry.data.name,
+      department: userEntry.data.department,
+      role: userEntry.data.role,
+    };
     const payload = buildEmailPayloadForReport({
       reportType: sched.reportType,
       range: dynamicRange,
@@ -248,6 +267,9 @@ async function runDueSchedules(req: Request) {
       isAdmin: isUserAdmin,
       attachPdf: sched.attachPdf,
       attachExcel: sched.attachExcel,
+      currentUserUid: job.uid,
+      currentUserProfile,
+      usersDirectory: isUserAdmin ? allUsersDirectory : undefined,
     });
 
     const mailRes = await dispatchCorporateReportEmail({

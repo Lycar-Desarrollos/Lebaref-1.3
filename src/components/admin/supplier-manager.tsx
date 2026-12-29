@@ -211,11 +211,11 @@ export function SupplierManager() {
 
   return (
     <div>
-        <div className="flex justify-between items-center mb-4">
-             <Input placeholder="Buscar por nombre, teléfono o RFC..." value={filter} onChange={(e) => setFilter(e.target.value)} className="max-w-sm"/>
+        <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+             <Input placeholder="Buscar por nombre, teléfono o RFC..." value={filter} onChange={(e) => setFilter(e.target.value)} className="w-full sm:max-w-sm"/>
             <Button onClick={() => { setSelectedSupplier(null); setIsFormOpen(true);}}><PlusCircle className="mr-2 h-4 w-4" /> Agregar Proveedor</Button>
         </div>
-        <div className="rounded-md border">
+        <div className="rounded-md border overflow-x-auto">
             <Table>
                 <TableHeader>{table.getHeaderGroups().map(headerGroup => (<TableRow key={headerGroup.id}>{headerGroup.headers.map(header => <TableHead key={header.id}>{flexRender(header.column.columnDef.header, header.getContext())}</TableHead>)}</TableRow>))}</TableHeader>
                 <TableBody>

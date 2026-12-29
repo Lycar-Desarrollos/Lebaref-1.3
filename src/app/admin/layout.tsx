@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useState, useEffect, Suspense } from "react";
-import { Home, Briefcase, FileText, Users, ShoppingCart, ShoppingBag, Truck, User, LogOut, Menu, Wrench, Package, Calendar, AreaChart, DollarSign, ClipboardList, Settings, ChevronDown, ClipboardCheck, CheckCircle2, Layers, Bell, X } from "lucide-react";
+import { Home, Briefcase, FileText, Users, ShoppingCart, ShoppingBag, Truck, User, LogOut, Menu, Wrench, Package, Calendar, AreaChart, DollarSign, ClipboardList, Settings, ChevronDown, CheckCircle2, Layers, Bell, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -29,11 +29,13 @@ import { errorEmitter } from "@/lib/error-emitter";
 import { FirestorePermissionError } from "@/lib/errors";
 import { mapearPerfilLebaref, type Solicitud } from "@/lib/solicitudes-tipos";
 import { puedeAprobar as puedeAprobarSolicitud, puedeAutorizar as puedeAutorizarSolicitud } from "@/lib/solicitudes-datos";
+import { LebarefAiTriggerButton, LebarefAiPanel } from "@/components/admin/lebaref-ai-agent";
 
 type UserProfile = {
     displayName?: string;
     name?: string;
     role: 'admin' | 'employee';
+    userCode?: string;
     jobTitle?: string;
     department?: string;
     permissions?: { [key: string]: boolean };
@@ -54,6 +56,18 @@ function AdminLayoutInner({
     const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
     const [notifs, setNotifs] = useState<{ id: string; titulo: string; detalle: string; href: string; urgente?: boolean }[]>([]);
     const [dismissedNotifs, setDismissedNotifs] = useState<string[]>([]);
+    const [isAiOpen, setIsAiOpen] = useState(false);
+
+    useEffect(() => {
+        const onKeyDown = (e: KeyboardEvent) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
+                e.preventDefault();
+                setIsAiOpen((prev) => !prev);
+            }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, []);
 
     useEffect(() => {
         if (!user?.uid) {
@@ -224,7 +238,6 @@ function AdminLayoutInner({
     ].filter(link => hasAccess(link.id) || link.id === 'dashboard');
     
     const salesLinks = [
-        { href: "/admin/levantamientos", label: "Levantamiento", icon: ClipboardCheck, id: "levantamientos" },
         { href: "/admin/quotes", label: "Cotizaciones", icon: FileText, id: "quotes" },
         { href: "/admin/clients", label: "Clientes", icon: Users, id: "clients" },
     ].filter(link => hasAccess(link.id));
@@ -496,6 +509,13 @@ function AdminLayoutInner({
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0">
+                    {/* Botón Píldora LEBAREF AI (Ask AI) */}
+                    <LebarefAiTriggerButton
+                        isOpen={isAiOpen}
+                        onClick={() => setIsAiOpen((v) => !v)}
+                        hasAlerts={visibleNotifs.length > 0}
+                    />
+
                     {/* Campanita de Notificaciones en Tiempo Real */}
                     <Popover>
                         <PopoverTrigger asChild>
@@ -639,9 +659,19 @@ function AdminLayoutInner({
                     })()}
                 </div>
             </header>
-            <main className="flex-1 overflow-auto p-4 lg:p-6 bg-background">
-            {children}
-            </main>
+            <div className="flex-1 flex min-h-0 overflow-hidden">
+                <main className="flex-1 overflow-auto p-4 lg:p-6 bg-background min-w-0">
+                {children}
+                </main>
+                <LebarefAiPanel
+                    isOpen={isAiOpen}
+                    onClose={() => setIsAiOpen(false)}
+                    user={user}
+                    userProfile={userProfile}
+                    pathname={pathname}
+                    currentTab={currentTab}
+                />
+            </div>
         </div>
         </div>
     );

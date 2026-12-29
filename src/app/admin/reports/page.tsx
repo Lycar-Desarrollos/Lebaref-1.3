@@ -124,7 +124,11 @@ import {
 } from "@/components/ui/tooltip";
 import { PdfPreviewDialog } from "@/components/ui/pdf-preview-dialog";
 import { computeItemsSubtotal } from "@/lib/quote-excel";
-import { buildQuotesReportWorkbook } from "@/lib/quotes-report-excel";
+import {
+  downloadQuotesReportExcel,
+  triggerXlsxBytesDownload,
+  type ReportUserDirectoryEntry,
+} from "@/lib/quotes-report-excel";
 import {
   buildComprasReportData,
   buildComprasWorkbook,
@@ -145,6 +149,8 @@ import {
 type UserProfile = {
   displayName?: string;
   name?: string;
+  userCode?: string;
+  department?: string;
   role: "admin" | "employee";
   permissions?: { [key: string]: boolean };
   reportSchedules?: ReportScheduleConfig[];
@@ -262,6 +268,7 @@ export default function ReportsPage() {
   const [solicitudes, setSolicitudes] = useState<(Solicitud & { id?: string })[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
+  const [usersDirectory, setUsersDirectory] = useState<ReportUserDirectoryEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   const [activeTab, setActiveTab] = useState<ReportType>("sales");
@@ -397,8 +404,30 @@ export default function ReportsPage() {
           () => {}
         )
       );
+      unsubs.push(
+        onSnapshot(
+          collection(db, "users"),
+          (snapshot) => {
+            setUsersDirectory(
+              snapshot.docs.map((d) => {
+                const u = d.data() as UserProfile;
+                return {
+                  uid: d.id,
+                  userCode: u.userCode,
+                  displayName: u.displayName,
+                  name: u.name,
+                  department: u.department,
+                  role: u.role,
+                };
+              })
+            );
+          },
+          () => {}
+        )
+      );
     } else {
       setClients([]);
+      setUsersDirectory([]);
     }
 
     setIsLoading(false);
@@ -406,6 +435,20 @@ export default function ReportsPage() {
   }, [user, userProfile]);
 
   const isAdmin = userProfile?.role === "admin";
+  const currentUserDirectoryEntry: ReportUserDirectoryEntry | null = useMemo(
+    () =>
+      user && userProfile
+        ? {
+            uid: user.uid,
+            userCode: userProfile.userCode,
+            displayName: userProfile.displayName,
+            name: userProfile.name,
+            department: userProfile.department,
+            role: userProfile.role,
+          }
+        : null,
+    [user, userProfile]
+  );
   const allSchedules: ReportScheduleConfig[] = useMemo(
     () =>
       Array.isArray(userProfile?.reportSchedules) ? userProfile!.reportSchedules! : [],
@@ -504,6 +547,9 @@ export default function ReportsPage() {
             isAdmin,
             attachPdf: sched.attachPdf,
             attachExcel: sched.attachExcel,
+            currentUserUid: user.uid,
+            currentUserProfile: currentUserDirectoryEntry,
+            usersDirectory: isAdmin ? usersDirectory : undefined,
           });
 
           const senderName =
@@ -581,6 +627,8 @@ export default function ReportsPage() {
     visibleQuotes,
     unifiedCompras,
     isAdmin,
+    currentUserDirectoryEntry,
+    usersDirectory,
     saveSchedulesToFirestore,
     toast,
   ]);
@@ -663,17 +711,12 @@ export default function ReportsPage() {
       XLSX.writeFile(workbook, fileName);
       return;
     }
-    const baseFiltered =
-      quoteStatusFilter !== "ALL"
-        ? visibleQuotes.filter((q) => q.status === quoteStatusFilter)
-        : visibleQuotes;
-    const { workbook, fileName } = buildQuotesReportWorkbook(
-      baseFiltered,
-      isAdmin,
-      date,
-      selectedClient
-    );
-    XLSX.writeFile(workbook, fileName);
+    downloadQuotesReportExcel(visibleQuotes, isAdmin, date, selectedClient, {
+      statusFilter: quoteStatusFilter,
+      currentUserUid: user?.uid,
+      currentUserProfile: currentUserDirectoryEntry,
+      usersDirectory: isAdmin ? usersDirectory : undefined,
+    });
   };
 
   if (isLoading || authLoading) {
@@ -1243,6 +1286,8 @@ export default function ReportsPage() {
         visibleQuotes={visibleQuotes}
         unifiedCompras={unifiedCompras}
         isAdmin={isAdmin}
+        currentUserProfile={currentUserDirectoryEntry}
+        usersDirectory={isAdmin ? usersDirectory : undefined}
         userEmail={user?.email || ""}
         userName={
           userProfile?.displayName ||
@@ -1278,6 +1323,8 @@ interface SendReportEmailDialogProps {
   visibleQuotes: Quote[];
   unifiedCompras: CompraUnifiedRecord[];
   isAdmin: boolean;
+  currentUserProfile: ReportUserDirectoryEntry | null;
+  usersDirectory?: ReportUserDirectoryEntry[];
   userEmail: string;
   userName: string;
   userUid: string;
@@ -1312,6 +1359,8 @@ function SendReportEmailDialog({
   visibleQuotes,
   unifiedCompras,
   isAdmin,
+  currentUserProfile,
+  usersDirectory,
   userEmail,
   userName,
   userUid,
@@ -1662,6 +1711,9 @@ function SendReportEmailDialog({
         isAdmin,
         attachPdf,
         attachExcel,
+        currentUserUid: userUid,
+        currentUserProfile,
+        usersDirectory: isAdmin ? usersDirectory : undefined,
       });
 
       saveRecentRecipients(check.finalExtras);
@@ -1695,7 +1747,12 @@ function SendReportEmailDialog({
         if (payload.generatedPdfDoc) {
           payload.generatedPdfDoc.doc.save(payload.generatedPdfDoc.fileName);
         }
-        if (payload.generatedWorkbook) {
+        if (payload.generatedXlsxBytes) {
+          triggerXlsxBytesDownload(
+            payload.generatedXlsxBytes.bytes,
+            payload.generatedXlsxBytes.fileName
+          );
+        } else if (payload.generatedWorkbook) {
           XLSX.writeFile(
             payload.generatedWorkbook.workbook,
             payload.generatedWorkbook.fileName
@@ -1886,6 +1943,9 @@ function SendReportEmailDialog({
         isAdmin,
         attachPdf: sched.attachPdf,
         attachExcel: sched.attachExcel,
+        currentUserUid: userUid,
+        currentUserProfile,
+        usersDirectory: isAdmin ? usersDirectory : undefined,
       });
 
       const resp = await fetch("/api/reports/send-email", {
@@ -1920,7 +1980,12 @@ function SendReportEmailDialog({
         if (payload.generatedPdfDoc) {
           payload.generatedPdfDoc.doc.save(payload.generatedPdfDoc.fileName);
         }
-        if (payload.generatedWorkbook) {
+        if (payload.generatedXlsxBytes) {
+          triggerXlsxBytesDownload(
+            payload.generatedXlsxBytes.bytes,
+            payload.generatedXlsxBytes.fileName
+          );
+        } else if (payload.generatedWorkbook) {
           XLSX.writeFile(
             payload.generatedWorkbook.workbook,
             payload.generatedWorkbook.fileName

@@ -619,7 +619,6 @@ function UserFormDialog({ isOpen, onOpenChange, onSave, user }: UserFormDialogPr
 
                                         const standardModules = [
                                             { id: 'projects', label: 'Proyectos' },
-                                            { id: 'levantamientos', label: 'Levantamiento' },
                                             { id: 'quotes', label: 'Cotizaciones' },
                                             { id: 'clients', label: 'Clientes' },
                                             { id: 'suppliers', label: 'Proveedores' },
