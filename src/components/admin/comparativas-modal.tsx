@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Loader2, PlusCircle, Trash2, Sparkles } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Loader2, PlusCircle, Trash2, Sparkles, Eye, EyeOff } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { calcularTotalesOferta } from "@/lib/comparativas-pdf";
 import type { OfertaProveedor, PartidaCotizadaOferta, Solicitud } from "@/lib/solicitudes-tipos";
@@ -177,6 +178,7 @@ export function ModalCotizacionProveedor({
   const [ivaPorcentaje, setIvaPorcentaje] = useState("16");
   const [partidasCot, setPartidasCot] = useState<PartidaCotizadaOferta[]>([]);
   const [notas, setNotas] = useState("");
+  const [visibleParaSolicitante, setVisibleParaSolicitante] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -201,6 +203,7 @@ export function ModalCotizacionProveedor({
       setIvaPorcentaje(String(ofertaEditar.ivaPorcentaje ?? 16));
       setPartidasCot(Array.isArray(ofertaEditar.partidasCotizadas) ? ofertaEditar.partidasCotizadas : []);
       setNotas(ofertaEditar.notas || "");
+      setVisibleParaSolicitante(Boolean(ofertaEditar.visibleParaSolicitante));
     } else {
       const vig = new Date();
       vig.setDate(vig.getDate() + 15);
@@ -224,6 +227,7 @@ export function ModalCotizacionProveedor({
       setIvaPorcentaje("16");
       setPartidasCot([]);
       setNotas("");
+      setVisibleParaSolicitante(false);
     }
   }, [open, ofertaEditar]);
 
@@ -323,6 +327,7 @@ export function ModalCotizacionProveedor({
         ...(partidasValidas.length > 0 ? { partidasCotizadas: partidasValidas } : {}),
         notas: notas.trim(),
         seleccionada: ofertaEditar?.seleccionada || false,
+        visibleParaSolicitante: Boolean(visibleParaSolicitante),
         registradaPor: ofertaEditar?.registradaPor || registradoPor,
         registradaEn: ofertaEditar?.registradaEn || Date.now(),
       };
@@ -554,10 +559,52 @@ export function ModalCotizacionProveedor({
             </div>
           </div>
 
-          {/* Sección 4: Notas */}
-          <div className="rounded-lg border p-4 space-y-2">
-            <Label className="text-xs font-semibold">4. Notas / Alcance de la oferta</Label>
-            <Textarea rows={2} value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Condiciones de entrega, inclusiones, exclusiones…" />
+          {/* Sección 4: Notas y Visibilidad */}
+          <div className="rounded-lg border p-4 space-y-3">
+            <div className="space-y-2">
+              <Label className="text-xs font-semibold">4. Notas / Alcance de la oferta</Label>
+              <Textarea rows={2} value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Condiciones de entrega, inclusiones, exclusiones…" />
+            </div>
+            <label
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 cursor-pointer transition-colors ${
+                visibleParaSolicitante
+                  ? "border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30"
+                  : "border-border bg-muted/30"
+              }`}
+            >
+              <div className="flex items-start gap-2.5 flex-1 min-w-[220px]">
+                <Checkbox
+                  checked={visibleParaSolicitante}
+                  onCheckedChange={(c) => setVisibleParaSolicitante(Boolean(c))}
+                  className="mt-0.5"
+                />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold">
+                    Mostrar esta cotización al ingeniero solicitante
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-snug">
+                    Si está en Sí, el ingeniero podrá ver los detalles y el PDF de esta cotización dentro de su solicitud. Por defecto es No (solo Compras).
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                  visibleParaSolicitante
+                    ? "border-emerald-400 bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200"
+                    : "border-slate-300 bg-background text-muted-foreground"
+                }`}
+              >
+                {visibleParaSolicitante ? (
+                  <>
+                    <Eye className="h-3 w-3" /> Sí · Visible al Ing.
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="h-3 w-3" /> No · Solo Compras
+                  </>
+                )}
+              </span>
+            </label>
           </div>
         </div>
 

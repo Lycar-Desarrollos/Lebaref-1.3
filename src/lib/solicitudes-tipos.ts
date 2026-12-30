@@ -323,6 +323,7 @@ export interface OfertaProveedor {
   vigencia?: string;
   disponibilidad?: "EN_STOCK" | "SOBRE_PEDIDO" | "IMPORTACION";
   partidasCotizadas?: PartidaCotizadaOferta[];
+  visibleParaSolicitante?: boolean;
 }
 
 export interface Solicitud {

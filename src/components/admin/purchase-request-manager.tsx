@@ -57,6 +57,7 @@ import {
   XCircle,
   RotateCcw,
   Eye,
+  EyeOff,
   Edit,
   Trash2,
   Layers,
@@ -1848,6 +1849,7 @@ function DetalleYRevisionSolicitud({
   const [modalOfertaAbierto, setModalOfertaAbierto] = useState(false);
   const [ofertaEnEdicion, setOfertaEnEdicion] = useState<OfertaProveedor | null>(null);
   const [previewComparativaPdf, setPreviewComparativaPdf] = useState(false);
+  const [previewComparativaSolicitantePdf, setPreviewComparativaSolicitantePdf] = useState(false);
 
   useEffect(() => {
     if (!puedeGestionarCompras) return;
@@ -1877,7 +1879,45 @@ function DetalleYRevisionSolicitud({
   }, [puedeGestionarCompras]);
 
   const comparativas = s.comparativas ?? [];
+  const comparativasVisibles = useMemo(
+    () => comparativas.filter((o) => Boolean(o.visibleParaSolicitante)),
+    [comparativas]
+  );
   const resComp = useMemo(() => resumenComparativa(comparativas), [comparativas]);
+
+  async function handleToggleVisibleSolicitante(oferta: OfertaProveedor) {
+    setOcupado(true);
+    const nuevoEstado = !oferta.visibleParaSolicitante;
+    try {
+      const actualizadas = comparativas.map((o) =>
+        o.id === oferta.id ? { ...o, visibleParaSolicitante: nuevoEstado } : o
+      );
+      await guardarComparativas(
+        perfil,
+        s,
+        actualizadas,
+        nuevoEstado
+          ? "Habilitó la visibilidad de una cotización para el solicitante"
+          : "Ocultó una cotización para el solicitante"
+      );
+      toast({
+        title: nuevoEstado
+          ? "Cotización visible para el ingeniero"
+          : "Cotización ocultada al ingeniero",
+        description: nuevoEstado
+          ? `${oferta.proveedor} ahora puede verse dentro de la solicitud del ingeniero.`
+          : `${oferta.proveedor} solo será visible para el área de Compras.`,
+      });
+    } catch (e) {
+      toast({
+        title: "No se pudo cambiar la visibilidad",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
+    } finally {
+      setOcupado(false);
+    }
+  }
 
   async function handleGuardarOfertaModal(
     solTarget: Solicitud,
@@ -2909,6 +2949,7 @@ function DetalleYRevisionSolicitud({
                       <TableHead>Entrega / Disp.</TableHead>
                       <TableHead>Condiciones</TableHead>
                       <TableHead>Vigencia</TableHead>
+                      <TableHead className="text-center">Ing. Solicitante</TableHead>
                       <TableHead className="text-right">Acciones</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -2973,6 +3014,35 @@ function DetalleYRevisionSolicitud({
                             {of.garantia && <div className="text-[10px] text-muted-foreground">Gar.: {of.garantia}</div>}
                           </TableCell>
                           <TableCell className="text-xs whitespace-nowrap">{of.vigencia || "—"}</TableCell>
+                          <TableCell className="text-center whitespace-nowrap">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={ocupado}
+                              onClick={() => handleToggleVisibleSolicitante(of)}
+                              title={
+                                of.visibleParaSolicitante
+                                  ? "Visible para el ingeniero solicitante. Clic para ocultar."
+                                  : "Oculta para el ingeniero solicitante. Clic para mostrar."
+                              }
+                              className={`h-7 px-2.5 text-[11px] gap-1 font-semibold ${
+                                of.visibleParaSolicitante
+                                  ? "border-emerald-400 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300"
+                                  : "border-slate-300 text-muted-foreground"
+                              }`}
+                            >
+                              {of.visibleParaSolicitante ? (
+                                <>
+                                  <Eye className="h-3.5 w-3.5" /> Sí
+                                </>
+                              ) : (
+                                <>
+                                  <EyeOff className="h-3.5 w-3.5" /> No
+                                </>
+                              )}
+                            </Button>
+                          </TableCell>
                           <TableCell className="text-right whitespace-nowrap space-x-1">
                             {!of.seleccionada && (
                               <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={ocupado} onClick={() => handleElegirGanadora(of)}>
@@ -3033,6 +3103,180 @@ function DetalleYRevisionSolicitud({
               generarCuadroComparativoPDFDoc(
                 s,
                 comparativas,
+                catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? s.area
+              )
+            }
+          />
+        </Card>
+      )}
+
+      {/* Cotizaciones compartidas por Compras (solo lectura para el Ingeniero Solicitante) */}
+      {!puedeGestionarCompras && comparativasVisibles.length > 0 && (
+        <Card className="border-emerald-300/80 dark:border-emerald-800">
+          <CardHeader className="pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Scale className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <div>
+                  <CardTitle className="text-base">
+                    Cotizaciones compartidas por Compras ({comparativasVisibles.length})
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Cotizaciones habilitadas por el área de Compras para tu revisión.
+                  </CardDescription>
+                </div>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs gap-1.5 border-emerald-400 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300"
+                onClick={() => setPreviewComparativaSolicitantePdf(true)}
+              >
+                <Eye className="h-3.5 w-3.5" /> Ver / Descargar PDF
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {comparativasVisibles.map((of) => {
+              const tot = calcularTotalesOferta({
+                montoSinIva: of.montoSinIva,
+                descuentoPorcentaje: of.descuentoPorcentaje,
+                flete: of.flete,
+                ivaPorcentaje: of.ivaPorcentaje,
+                moneda: of.moneda,
+                tipoCambio: of.tipoCambio,
+              });
+              const mon = of.moneda || "MXN";
+              return (
+                <div
+                  key={of.id}
+                  className={`rounded-lg border p-3.5 space-y-3 ${
+                    of.seleccionada
+                      ? "border-emerald-300 bg-emerald-50/40 dark:border-emerald-800 dark:bg-emerald-950/20"
+                      : "bg-background"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm">{of.proveedor}</span>
+                        {of.seleccionada && (
+                          <Badge className="bg-emerald-600 text-white text-[10px] px-2 py-0">
+                            Seleccionada
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="font-mono text-[11px] text-muted-foreground mt-0.5">
+                        {[of.rfc, of.referencia ? `Ref: ${of.referencia}` : ""]
+                          .filter(Boolean)
+                          .join(" · ") || "—"}
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[11px] text-muted-foreground">Total c/IVA</div>
+                      <div className="text-base font-bold text-primary whitespace-nowrap">
+                        {pesos(tot.totalConIva)} {mon !== "MXN" ? mon : ""}
+                      </div>
+                      {mon === "USD" && (
+                        <div className="text-[10px] text-muted-foreground">
+                          ≈ {pesos(tot.totalMxn)} MXN
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs border-t pt-2.5">
+                    <div>
+                      <span className="text-muted-foreground block">Subtotal s/IVA</span>
+                      <span className="font-semibold whitespace-nowrap">
+                        {pesos(of.montoSinIva)} {mon !== "MXN" ? mon : ""}
+                      </span>
+                      {(of.flete || 0) > 0 && (
+                        <span className="block text-[10px] text-muted-foreground">
+                          + flete {pesos(of.flete || 0)}
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground block">Tiempo de entrega / Disp.</span>
+                      <span className="font-medium">{of.tiempoEntrega || "—"}</span>
+                      {of.disponibilidad && (
+                        <span className="block text-[10px] text-muted-foreground">
+                          {of.disponibilidad.replace("_", " ")}
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground block">Condiciones / Garantía</span>
+                      <span className="font-medium">{of.condicionesPago || "—"}</span>
+                      {of.garantia && (
+                        <span className="block text-[10px] text-muted-foreground">
+                          Gar.: {of.garantia}
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground block">Vigencia</span>
+                      <span className="font-medium">{of.vigencia || "—"}</span>
+                    </div>
+                  </div>
+
+                  {of.notas && (
+                    <div className="rounded-md bg-muted/40 px-3 py-2 text-xs">
+                      <span className="font-semibold text-muted-foreground">Notas / alcance: </span>
+                      <span>{of.notas}</span>
+                    </div>
+                  )}
+
+                  {of.partidasCotizadas && of.partidasCotizadas.length > 0 && (
+                    <div className="rounded-md border overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="text-xs">Descripción</TableHead>
+                            <TableHead className="text-xs text-right">Cant.</TableHead>
+                            <TableHead className="text-xs">Unidad</TableHead>
+                            <TableHead className="text-xs text-right">P. Unit.</TableHead>
+                            <TableHead className="text-xs text-right">Importe</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {of.partidasCotizadas.map((pc, idx) => (
+                            <TableRow key={idx}>
+                              <TableCell className="text-xs">{pc.descripcion}</TableCell>
+                              <TableCell className="text-xs text-right whitespace-nowrap">
+                                {pc.cantidad}
+                              </TableCell>
+                              <TableCell className="text-xs whitespace-nowrap">
+                                {pc.unidad || "—"}
+                              </TableCell>
+                              <TableCell className="text-xs text-right whitespace-nowrap">
+                                {pesos(pc.precioUnitario)}
+                              </TableCell>
+                              <TableCell className="text-xs text-right font-semibold whitespace-nowrap">
+                                {pesos((Number(pc.cantidad) || 0) * (Number(pc.precioUnitario) || 0))}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </CardContent>
+
+          <PdfPreviewDialog
+            isOpen={previewComparativaSolicitantePdf}
+            onOpenChange={setPreviewComparativaSolicitantePdf}
+            title={`Cotizaciones compartidas — ${s.folioWeb}`}
+            fileName={`Cotizacion_${s.folioWeb}.pdf`}
+            generateDoc={() =>
+              generarCuadroComparativoPDFDoc(
+                s,
+                comparativasVisibles,
                 catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? s.area
               )
             }
@@ -3187,7 +3431,7 @@ function DetalleYRevisionSolicitud({
       })()}
 
       {/* Resumen de Cotización Autorizada */}
-      {s.autorizacion && (
+      {s.autorizacion && (puedeGestionarCompras || etapa2 || perfil.esDirector || perfil.esDireccion || comparativasVisibles.length > 0) && (
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-base">Cotización y Autorización</CardTitle>
@@ -3227,24 +3471,32 @@ function DetalleYRevisionSolicitud({
             <p className="text-sm text-muted-foreground">Sin movimientos registrados.</p>
           ) : (
             <ol className="space-y-3">
-              {eventos.map((ev) => (
-                <li key={ev.id} className="flex gap-3 text-sm">
-                  <span className="mt-1.5 h-2 w-2 flex-none rounded-full bg-primary" />
-                  <div>
+              {eventos.map((ev) => {
+                const accionLower = (ev.accion || "").toLowerCase();
+                const ocultarComentarioPrivado =
+                  !puedeGestionarCompras &&
+                  (accionLower.includes("comparativa") || accionLower.includes("cotizaci"));
+                return (
+                  <li key={ev.id} className="flex gap-3 text-sm">
+                    <span className="mt-1.5 h-2 w-2 flex-none rounded-full bg-primary" />
                     <div>
-                      <span className="font-semibold">{ev.usuarioNombre}</span> · {ev.accion}
-                      {ev.estatusNuevo && ev.estatusNuevo !== ev.estatusAnterior && (
-                        <span className="text-muted-foreground">
-                          {" "}
-                          → {ESTATUS[ev.estatusNuevo]?.etiqueta ?? ev.estatusNuevo}
-                        </span>
+                      <div>
+                        <span className="font-semibold">{ev.usuarioNombre}</span> · {ev.accion}
+                        {ev.estatusNuevo && ev.estatusNuevo !== ev.estatusAnterior && (
+                          <span className="text-muted-foreground">
+                            {" "}
+                            → {ESTATUS[ev.estatusNuevo]?.etiqueta ?? ev.estatusNuevo}
+                          </span>
+                        )}
+                      </div>
+                      {ev.comentario && !ocultarComentarioPrivado && (
+                        <div className="text-muted-foreground">{ev.comentario}</div>
                       )}
+                      <div className="text-xs text-muted-foreground">{fechaHora(ev.fecha)}</div>
                     </div>
-                    {ev.comentario && <div className="text-muted-foreground">{ev.comentario}</div>}
-                    <div className="text-xs text-muted-foreground">{fechaHora(ev.fecha)}</div>
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ol>
           )}
         </CardContent>
