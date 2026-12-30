@@ -437,6 +437,25 @@ export async function cancelarSolicitud(perfil: Perfil, s: Solicitud, motivo: st
   await b.commit();
 }
 
+/** Elimina recursivamente cualquier propiedad `undefined` antes de escribir en Firestore. */
+function limpiarUndefinedFirestore<T>(valor: T): T {
+  if (Array.isArray(valor)) {
+    return valor
+      .filter((item) => item !== undefined)
+      .map((item) => limpiarUndefinedFirestore(item)) as unknown as T;
+  }
+  if (valor && typeof valor === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(valor as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = limpiarUndefinedFirestore(v);
+      }
+    }
+    return out as T;
+  }
+  return valor;
+}
+
 export async function guardarComparativas(
   perfil: Perfil,
   s: Solicitud,
@@ -445,7 +464,7 @@ export async function guardarComparativas(
 ) {
   const b = writeBatch(db);
   b.update(doc(db, "solicitudes", s.folioWeb), {
-    comparativas,
+    comparativas: limpiarUndefinedFirestore(comparativas),
     actualizadaEn: Date.now(),
   });
   agregarEvento(
@@ -468,7 +487,10 @@ export async function guardarPartidas(
   codigosNuevos: { articulo: string; codigoLocal: string }[] = []
 ) {
   const b = writeBatch(db);
-  b.update(doc(db, "solicitudes", s.folioWeb), { partidas, actualizadaEn: Date.now() });
+  b.update(doc(db, "solicitudes", s.folioWeb), {
+    partidas: limpiarUndefinedFirestore(partidas),
+    actualizadaEn: Date.now(),
+  });
   for (const c of codigosNuevos) b.set(doc(db, "codigosExternos", c.articulo), { LOCAL: c.codigoLocal });
   agregarEvento(b, s.folioWeb, perfil, "Normalizó partidas", null, null, comentario);
   await b.commit();

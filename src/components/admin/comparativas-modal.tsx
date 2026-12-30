@@ -298,20 +298,21 @@ export function ModalCotizacionProveedor({
     }
     setGuardando(true);
     try {
+      const partidasValidas = partidasCot.filter((p) => p.descripcion.trim());
       const oferta: OfertaProveedor = {
         id: ofertaEditar?.id || `OF-${Date.now()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
-        supplierId: supplierId || undefined,
+        ...(supplierId ? { supplierId } : {}),
         proveedor: proveedor.trim(),
         rfc: rfc.trim().toUpperCase(),
-        contacto: contacto.trim() || undefined,
-        telefono: telefono.trim() || undefined,
-        correo: correo.trim() || undefined,
+        ...(contacto.trim() ? { contacto: contacto.trim() } : {}),
+        ...(telefono.trim() ? { telefono: telefono.trim() } : {}),
+        ...(correo.trim() ? { correo: correo.trim() } : {}),
         referencia: referencia.trim(),
         moneda,
         tipoCambio: moneda === "USD" ? parseNum(tipoCambio) || 1 : 1,
         tiempoEntrega: tiempoEntrega.trim(),
         disponibilidad,
-        vigencia: vigencia || undefined,
+        ...(vigencia ? { vigencia } : {}),
         condicionesPago: condicionesPago.trim(),
         garantia: garantia.trim(),
         montoSinIva: montoNum,
@@ -319,7 +320,7 @@ export function ModalCotizacionProveedor({
         flete: parseNum(flete) || 0,
         ivaPorcentaje: parseNum(ivaPorcentaje),
         montoTotalConIva: totales.totalConIva,
-        partidasCotizadas: partidasCot.length > 0 ? partidasCot.filter((p) => p.descripcion.trim()) : undefined,
+        ...(partidasValidas.length > 0 ? { partidasCotizadas: partidasValidas } : {}),
         notas: notas.trim(),
         seleccionada: ofertaEditar?.seleccionada || false,
         registradaPor: ofertaEditar?.registradaPor || registradoPor,
