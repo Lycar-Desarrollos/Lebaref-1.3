@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { DateRange } from "react-day-picker";
+import { DateRangeFilter, enRangoFecha } from "@/components/ui/date-range-filter";
 import { PdfPreviewDialog } from "@/components/ui/pdf-preview-dialog";
 import {
   calcularTotalesOferta,
@@ -87,6 +89,7 @@ import {
   Scale,
   Store,
   ExternalLink,
+  Eraser,
 } from "lucide-react";
 import {
   useConfigFerreterias,
@@ -3553,6 +3556,40 @@ function DetalleYRevisionSolicitud({
 
 // ---------- Bandeja General de Compras (Todas las Solicitudes) ----------
 
+function textoBuscableSolicitud(
+  s: Solicitud,
+  areaNombre: string,
+  incluirProveedoresPrivados: boolean
+): string {
+  const partes: (string | undefined | null)[] = [
+    s.folioWeb,
+    s.codigoCorporativo,
+    s.folioSistemaLocal,
+    s.solicitante.nombre,
+    s.solicitante.correo,
+    s.proyecto,
+    s.area,
+    areaNombre,
+    MODALIDADES[s.modalidad],
+    ESTATUS[s.estatus]?.etiqueta,
+    s.observaciones,
+    ...s.partidas.flatMap((p) => [p.descripcion, p.marcaModeloRef, p.codigoLocal]),
+  ];
+  if (incluirProveedoresPrivados) {
+    partes.push(s.autorizacion?.proveedor, s.autorizacion?.referencia);
+    (s.comparativas ?? []).forEach((o) => {
+      partes.push(o.proveedor, o.referencia, o.rfc);
+    });
+  } else {
+    (s.comparativas ?? [])
+      .filter((o) => Boolean(o.visibleParaSolicitante))
+      .forEach((o) => {
+        partes.push(o.proveedor, o.referencia, o.rfc);
+      });
+  }
+  return partes.filter(Boolean).join(" ");
+}
+
 type FiltroBandeja = "porAprobar" | "pendientes" | "cotizar" | "autorizacion" | "autorizadas" | "cerradas" | "borradores" | "todas";
 
 const FILTROS_BANDEJA: { valor: FiltroBandeja; texto: string; incluye: (s: Solicitud) => boolean }[] = [
@@ -3590,6 +3627,7 @@ function BandejaComprasSection({
   const [proyectoFiltro, setProyectoFiltro] = useState("");
   const [soloUrgentes, setSoloUrgentes] = useState(false);
   const [soloVencidas, setSoloVencidas] = useState(false);
+  const [fechaRango, setFechaRango] = useState<DateRange | undefined>(undefined);
   const [seleccion, setSeleccion] = useState<Set<string>>(new Set());
   const [exportando, setExportando] = useState(false);
   const [importandoRetorno, setImportandoRetorno] = useState(false);
@@ -3648,22 +3686,13 @@ function BandejaComprasSection({
       .filter((s) => !proyectoFiltro || s.proyecto === proyectoFiltro)
       .filter((s) => !soloUrgentes || s.urgencia === "URGENTE")
       .filter((s) => !soloVencidas || diasVencidaSolicitud(s) > 0)
-      .filter(
-        (s) =>
-          !busqueda.trim() ||
-          coincidencia(
-            busqueda,
-            [
-              s.folioWeb,
-              s.folioSistemaLocal,
-              s.solicitante.nombre,
-              s.proyecto,
-              s.area,
-              ...s.partidas.map((p) => p.descripcion),
-            ].join(" ")
-          ) > 0
-      );
-  }, [solicitudes, area, proyectoFiltro, soloUrgentes, soloVencidas, busqueda]);
+      .filter((s) => enRangoFecha(s.creadaEn, fechaRango))
+      .filter((s) => {
+        if (!busqueda.trim()) return true;
+        const areaNom = catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? "";
+        return coincidencia(busqueda, textoBuscableSolicitud(s, areaNom, true)) > 0;
+      });
+  }, [solicitudes, area, proyectoFiltro, soloUrgentes, soloVencidas, fechaRango, busqueda, catalogos.areas]);
 
   const kanbanData = useMemo(() => {
     const porEstacion: Record<string, Solicitud[]> = {
@@ -3872,6 +3901,11 @@ function BandejaComprasSection({
               </option>
             ))}
           </select>
+          <DateRangeFilter
+            date={fechaRango}
+            onChange={setFechaRango}
+            className="h-9 text-xs sm:w-[215px]"
+          />
           <label className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-md border bg-background text-xs cursor-pointer select-none">
             <Checkbox
               checked={soloVencidas}
@@ -3891,6 +3925,26 @@ function BandejaComprasSection({
             <AlertTriangle className="h-3.5 w-3.5" />
             Urgentes ({solicitudes.filter((s) => s.urgencia === "URGENTE").length})
           </Button>
+          {(Boolean(busqueda) || Boolean(area) || Boolean(proyectoFiltro) || soloUrgentes || soloVencidas || Boolean(fechaRango?.from)) && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-9 w-9"
+              title="Limpiar filtros"
+              onClick={() => {
+                setBusqueda("");
+                setArea("");
+                setProyectoFiltro("");
+                setSoloUrgentes(false);
+                setSoloVencidas(false);
+                setFechaRango(undefined);
+              }}
+            >
+              <Eraser className="h-4 w-4" />
+              <span className="sr-only">Limpiar filtros</span>
+            </Button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -5244,6 +5298,31 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
   const [modalOfertaTab, setModalOfertaTab] = useState(false);
   const [folioOfertaTab, setFolioOfertaTab] = useState<string>("");
 
+  // Filtros de "Mis Solicitudes" (tab=mias)
+  const [busquedaMias, setBusquedaMias] = useState("");
+  const [fechaMias, setFechaMias] = useState<DateRange | undefined>(undefined);
+  const [estatusMias, setEstatusMias] = useState<string>("TODOS");
+  const [modalidadMias, setModalidadMias] = useState<string>("TODAS");
+  const [soloUrgentesMias, setSoloUrgentesMias] = useState(false);
+
+  // Filtros de "Por Aprobar / Autorizar" (tab=aprobaciones)
+  const [busquedaAprob, setBusquedaAprob] = useState("");
+  const [fechaAprob, setFechaAprob] = useState<DateRange | undefined>(undefined);
+  const [filtroEstadoAprob, setFiltroEstadoAprob] = useState<
+    "PENDIENTES" | "POR_APROBAR" | "POR_AUTORIZAR" | "APROBADAS" | "RECHAZADAS" | "TODAS"
+  >("PENDIENTES");
+  const [areaAprob, setAreaAprob] = useState("");
+  const [soloUrgentesAprob, setSoloUrgentesAprob] = useState(false);
+
+  // Filtros de "Cotizaciones de proveedores" (tab=comparativas)
+  const [busquedaComp, setBusquedaComp] = useState("");
+  const [fechaComp, setFechaComp] = useState<DateRange | undefined>(undefined);
+  const [estatusComp, setEstatusComp] = useState<string>("EN_PROCESO");
+  const [ofertasComp, setOfertasComp] = useState<
+    "TODAS" | "SIN_OFERTAS" | "EN_PROCESO" | "COMPLETAS" | "CON_GANADORA"
+  >("TODAS");
+  const [areaComp, setAreaComp] = useState("");
+
   useEffect(() => {
     if (!usuarioListo || !esEncargado) {
       setProveedoresLista([]);
@@ -5305,6 +5384,28 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
     [misSolicitudes.datos]
   );
 
+  const misSolicitudesFiltradas = useMemo(() => {
+    return listaMisSolicitudes
+      .filter((s) => estatusMias === "TODOS" || s.estatus === estatusMias)
+      .filter((s) => modalidadMias === "TODAS" || s.modalidad === modalidadMias)
+      .filter((s) => !soloUrgentesMias || s.urgencia === "URGENTE")
+      .filter((s) => enRangoFecha(s.creadaEn, fechaMias))
+      .filter((s) => {
+        if (!busquedaMias.trim()) return true;
+        const areaNom = catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? "";
+        return coincidencia(busquedaMias, textoBuscableSolicitud(s, areaNom, esEncargado)) > 0;
+      });
+  }, [
+    listaMisSolicitudes,
+    estatusMias,
+    modalidadMias,
+    soloUrgentesMias,
+    fechaMias,
+    busquedaMias,
+    catalogos.areas,
+    esEncargado,
+  ]);
+
   const fuenteAprobaciones = useMemo(() => {
     if (esEncargado || esDireccion(perfil)) return todasSolicitudes.datos ?? [];
     return areaSolicitudes.datos ?? [];
@@ -5317,6 +5418,49 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
       ),
     [fuenteAprobaciones, perfil]
   );
+
+  const aprobacionesFiltradas = useMemo(() => {
+    return fuenteAprobaciones
+      .filter((s) => {
+        if (filtroEstadoAprob === "PENDIENTES") return puedeAprobar(perfil, s) || puedeAutorizar(perfil, s);
+        if (filtroEstadoAprob === "POR_APROBAR") return puedeAprobar(perfil, s);
+        if (filtroEstadoAprob === "POR_AUTORIZAR") return puedeAutorizar(perfil, s);
+        if (filtroEstadoAprob === "APROBADAS") {
+          return [
+            "APROBADA",
+            "EXPORTADA",
+            "IMPORTADA",
+            "EN_COMPARATIVA",
+            "AUTORIZADA",
+            "OC_PARCIAL",
+            "OC_GENERADA",
+            "LISTO_ALMACEN",
+            "ENTREGADA",
+          ].includes(s.estatus);
+        }
+        if (filtroEstadoAprob === "RECHAZADAS") return ["RECHAZADA", "CANCELADA"].includes(s.estatus);
+        return s.estatus !== "BORRADOR";
+      })
+      .filter((s) => !areaAprob || s.area === areaAprob)
+      .filter((s) => !soloUrgentesAprob || s.urgencia === "URGENTE")
+      .filter((s) => enRangoFecha(s.creadaEn, fechaAprob))
+      .filter((s) => {
+        if (!busquedaAprob.trim()) return true;
+        const areaNom = catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? "";
+        return coincidencia(busquedaAprob, textoBuscableSolicitud(s, areaNom, true)) > 0;
+      })
+      .slice()
+      .sort((a, b) => b.creadaEn - a.creadaEn);
+  }, [
+    fuenteAprobaciones,
+    filtroEstadoAprob,
+    perfil,
+    areaAprob,
+    soloUrgentesAprob,
+    fechaAprob,
+    busquedaAprob,
+    catalogos.areas,
+  ]);
 
   const solicitudActiva = useMemo(() => {
     if (!folioSeleccionado) return null;
@@ -5491,7 +5635,82 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
                 Haz clic en el folio para ver el detalle, descargar el PDF con QR o editar si sigue en Borrador.
               </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-3">
+              {/* Barra de búsqueda y filtros */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                  <div className="relative flex-1 min-w-[200px] max-w-xs">
+                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                    <Input
+                      className="h-9 pl-8 text-xs"
+                      placeholder="Buscar por folio, proyecto, artículo, estatus…"
+                      value={busquedaMias}
+                      onChange={(e) => setBusquedaMias(e.target.value)}
+                    />
+                  </div>
+                  <DateRangeFilter
+                    date={fechaMias}
+                    onChange={setFechaMias}
+                    className="h-9 text-xs sm:w-[215px]"
+                  />
+                  <select
+                    className="flex h-9 rounded-md border border-input bg-background px-2.5 py-1 text-xs"
+                    value={estatusMias}
+                    onChange={(e) => setEstatusMias(e.target.value)}
+                  >
+                    <option value="TODOS">Todos los estatus</option>
+                    {Object.entries(ESTATUS).map(([clave, meta]) => (
+                      <option key={clave} value={clave}>
+                        {meta.etiqueta}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="flex h-9 rounded-md border border-input bg-background px-2.5 py-1 text-xs"
+                    value={modalidadMias}
+                    onChange={(e) => setModalidadMias(e.target.value)}
+                  >
+                    <option value="TODAS">Todas las modalidades</option>
+                    {Object.entries(MODALIDADES).map(([clave, label]) => (
+                      <option key={clave} value={clave}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    type="button"
+                    variant={soloUrgentesMias ? "destructive" : "outline"}
+                    size="sm"
+                    className="h-9 gap-1 text-xs"
+                    onClick={() => setSoloUrgentesMias((v) => !v)}
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" /> Urgentes
+                  </Button>
+                  {(Boolean(busquedaMias) || Boolean(fechaMias?.from) || estatusMias !== "TODOS" || modalidadMias !== "TODAS" || soloUrgentesMias) && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-9 w-9"
+                      title="Limpiar filtros"
+                      onClick={() => {
+                        setBusquedaMias("");
+                        setFechaMias(undefined);
+                        setEstatusMias("TODOS");
+                        setModalidadMias("TODAS");
+                        setSoloUrgentesMias(false);
+                      }}
+                    >
+                      <Eraser className="h-4 w-4" />
+                      <span className="sr-only">Limpiar filtros</span>
+                    </Button>
+                  )}
+                </div>
+                <span className="text-xs text-muted-foreground whitespace-nowrap">
+                  Mostrando {misSolicitudesFiltradas.length} de {listaMisSolicitudes.length}
+                </span>
+              </div>
+
               <div className="rounded-md border overflow-x-auto">
                 <Table>
                   <TableHeader>
@@ -5513,8 +5732,29 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
                           Aún no has creado solicitudes. Usa el botón «Nueva Solicitud de Compra».
                         </TableCell>
                       </TableRow>
+                    ) : !misSolicitudesFiltradas.length ? (
+                      <TableRow>
+                        <TableCell colSpan={8} className="h-24 text-center text-muted-foreground space-y-2">
+                          <div>No se encontraron solicitudes con esos filtros.</div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 text-xs gap-1"
+                            onClick={() => {
+                              setBusquedaMias("");
+                              setFechaMias(undefined);
+                              setEstatusMias("TODOS");
+                              setModalidadMias("TODAS");
+                              setSoloUrgentesMias(false);
+                            }}
+                          >
+                            <Eraser className="h-3.5 w-3.5" /> Limpiar filtros
+                          </Button>
+                        </TableCell>
+                      </TableRow>
                     ) : (
-                      listaMisSolicitudes.map((s) => (
+                      misSolicitudesFiltradas.map((s) => (
                         <TableRow key={s.folioWeb}>
                           <TableCell className="whitespace-nowrap">
                             <button
@@ -5575,14 +5815,133 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
                   Solicitudes de tu área que esperan visto bueno o compras cotizadas que requieren tu autorización por monto.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
-                {!pendientesPorAprobar.length ? (
-                  <p className="py-10 text-center text-sm text-muted-foreground">
-                    No tienes solicitudes pendientes de aprobar o autorizar en este momento.
-                  </p>
+              <CardContent className="space-y-4">
+                {/* Barra de búsqueda y filtros (siempre visible, incluso sin pendientes) */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                    <div className="relative flex-1 min-w-[210px] max-w-xs">
+                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                      <Input
+                        className="h-9 pl-8 text-xs"
+                        placeholder="Buscar por folio, solicitante, proyecto, artículo, proveedor…"
+                        value={busquedaAprob}
+                        onChange={(e) => setBusquedaAprob(e.target.value)}
+                      />
+                    </div>
+                    <DateRangeFilter
+                      date={fechaAprob}
+                      onChange={setFechaAprob}
+                      className="h-9 text-xs sm:w-[215px]"
+                    />
+                    <select
+                      className="flex h-9 rounded-md border border-input bg-background px-2.5 py-1 text-xs"
+                      value={filtroEstadoAprob}
+                      onChange={(e) =>
+                        setFiltroEstadoAprob(
+                          e.target.value as
+                            | "PENDIENTES"
+                            | "POR_APROBAR"
+                            | "POR_AUTORIZAR"
+                            | "APROBADAS"
+                            | "RECHAZADAS"
+                            | "TODAS"
+                        )
+                      }
+                    >
+                      <option value="PENDIENTES">Pendientes por aprobar / autorizar</option>
+                      <option value="POR_APROBAR">Solo por aprobar</option>
+                      <option value="POR_AUTORIZAR">Solo por autorizar</option>
+                      <option value="APROBADAS">Ya aprobadas / en proceso</option>
+                      <option value="RECHAZADAS">Rechazadas / canceladas</option>
+                      <option value="TODAS">Todas las solicitudes</option>
+                    </select>
+                    <select
+                      className="flex h-9 rounded-md border border-input bg-background px-2.5 py-1 text-xs"
+                      value={areaAprob}
+                      onChange={(e) => setAreaAprob(e.target.value)}
+                    >
+                      <option value="">Todas las áreas</option>
+                      {catalogos.areas.map((a) => (
+                        <option key={a.codigo} value={a.codigo}>
+                          {a.nombre}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      type="button"
+                      variant={soloUrgentesAprob ? "destructive" : "outline"}
+                      size="sm"
+                      className="h-9 gap-1 text-xs"
+                      onClick={() => setSoloUrgentesAprob((v) => !v)}
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5" /> Urgentes
+                    </Button>
+                    {(Boolean(busquedaAprob) || Boolean(fechaAprob?.from) || filtroEstadoAprob !== "PENDIENTES" || Boolean(areaAprob) || soloUrgentesAprob) && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-9 w-9"
+                        title="Limpiar filtros"
+                        onClick={() => {
+                          setBusquedaAprob("");
+                          setFechaAprob(undefined);
+                          setFiltroEstadoAprob("PENDIENTES");
+                          setAreaAprob("");
+                          setSoloUrgentesAprob(false);
+                        }}
+                      >
+                        <Eraser className="h-4 w-4" />
+                        <span className="sr-only">Limpiar filtros</span>
+                      </Button>
+                    )}
+                  </div>
+                  <span className="text-xs text-muted-foreground whitespace-nowrap">
+                    Mostrando {aprobacionesFiltradas.length} de {fuenteAprobaciones.filter((x) => x.estatus !== "BORRADOR").length}
+                  </span>
+                </div>
+
+                {!aprobacionesFiltradas.length ? (
+                  <div className="py-10 text-center text-sm text-muted-foreground space-y-3">
+                    <p>
+                      {filtroEstadoAprob === "PENDIENTES" && !busquedaAprob.trim() && !fechaAprob?.from && !areaAprob && !soloUrgentesAprob
+                        ? "No tienes solicitudes pendientes de aprobar o autorizar en este momento."
+                        : "No se encontraron solicitudes con esos filtros."}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {filtroEstadoAprob === "PENDIENTES" && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 text-xs"
+                          onClick={() => setFiltroEstadoAprob("APROBADAS")}
+                        >
+                          Ver ya aprobadas / todas
+                        </Button>
+                      )}
+                      {(Boolean(busquedaAprob) || Boolean(fechaAprob?.from) || filtroEstadoAprob !== "PENDIENTES" || Boolean(areaAprob) || soloUrgentesAprob) && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 text-xs gap-1"
+                          onClick={() => {
+                            setBusquedaAprob("");
+                            setFechaAprob(undefined);
+                            setFiltroEstadoAprob("PENDIENTES");
+                            setAreaAprob("");
+                            setSoloUrgentesAprob(false);
+                          }}
+                        >
+                          <Eraser className="h-3.5 w-3.5" /> Limpiar filtros
+                        </Button>
+                      )}
+                    </div>
+                  </div>
                 ) : (
                   <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-                    {pendientesPorAprobar.map((s) => (
+                    {aprobacionesFiltradas.map((s) => (
                       <Card
                         key={s.folioWeb}
                         className="cursor-pointer hover:border-primary transition-colors"
@@ -5650,10 +6009,47 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
         {esEncargado && (
           <TabsContent value="comparativas">
             {(() => {
-              const enProceso = (todasSolicitudes.datos ?? []).filter((s) =>
+              const baseComp = (todasSolicitudes.datos ?? []).filter((s) => s.estatus !== "BORRADOR");
+              const enProceso = baseComp.filter((s) =>
                 ["APROBADA", "EXPORTADA", "IMPORTADA", "EN_COMPARATIVA", "EN_AUTORIZACION"].includes(s.estatus)
               );
-              const solTargetModal = enProceso.find((s) => s.folioWeb === folioOfertaTab) || enProceso[0] || null;
+              const compFiltradas = baseComp
+                .filter((s) => {
+                  if (estatusComp === "EN_PROCESO") {
+                    return ["APROBADA", "EXPORTADA", "IMPORTADA", "EN_COMPARATIVA", "EN_AUTORIZACION"].includes(s.estatus);
+                  }
+                  if (estatusComp === "TODAS") return true;
+                  return s.estatus === estatusComp;
+                })
+                .filter((s) => {
+                  const ofs = s.comparativas ?? [];
+                  if (ofertasComp === "SIN_OFERTAS") return ofs.length === 0;
+                  if (ofertasComp === "EN_PROCESO") return ofs.length > 0 && ofs.length < 3;
+                  if (ofertasComp === "COMPLETAS") return ofs.length >= 3;
+                  if (ofertasComp === "CON_GANADORA") return ofs.some((o) => Boolean(o.seleccionada));
+                  return true;
+                })
+                .filter((s) => !areaComp || s.area === areaComp)
+                .filter((s) => enRangoFecha(s.creadaEn, fechaComp))
+                .filter((s) => {
+                  if (!busquedaComp.trim()) return true;
+                  const areaNom = catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? "";
+                  return coincidencia(busquedaComp, textoBuscableSolicitud(s, areaNom, true)) > 0;
+                })
+                .slice()
+                .sort((a, b) => b.creadaEn - a.creadaEn);
+              const solTargetModal =
+                enProceso.find((s) => s.folioWeb === folioOfertaTab) ||
+                compFiltradas.find((s) => s.folioWeb === folioOfertaTab) ||
+                enProceso[0] ||
+                baseComp[0] ||
+                null;
+              const hayFiltrosComp =
+                Boolean(busquedaComp) ||
+                Boolean(fechaComp?.from) ||
+                estatusComp !== "EN_PROCESO" ||
+                ofertasComp !== "TODAS" ||
+                Boolean(areaComp);
               return (
                 <Card>
                   <CardHeader className="pb-3 flex flex-row flex-wrap items-center justify-between gap-3">
@@ -5680,10 +6076,129 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
                       <PlusCircle className="h-4 w-4" /> Registrar Cotización
                     </Button>
                   </CardHeader>
-                  <CardContent>
-                    {!enProceso.length ? (
-                      <div className="py-12 text-center text-sm text-muted-foreground">
-                        No hay solicitudes en etapa de cotización en este momento.
+                  <CardContent className="space-y-3">
+                    {/* Barra de búsqueda y filtros */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                        <div className="relative flex-1 min-w-[200px] max-w-xs">
+                          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                          <Input
+                            className="h-9 pl-8 text-xs"
+                            placeholder="Buscar por folio, proyecto, proveedor, artículo…"
+                            value={busquedaComp}
+                            onChange={(e) => setBusquedaComp(e.target.value)}
+                          />
+                        </div>
+                        <DateRangeFilter
+                          date={fechaComp}
+                          onChange={setFechaComp}
+                          className="h-9 text-xs sm:w-[215px]"
+                        />
+                        <select
+                          className="flex h-9 rounded-md border border-input bg-background px-2.5 py-1 text-xs"
+                          value={estatusComp}
+                          onChange={(e) => setEstatusComp(e.target.value)}
+                        >
+                          <option value="EN_PROCESO">En cotización / autorización</option>
+                          <option value="TODAS">Todos los estatus</option>
+                          {(
+                            [
+                              "APROBADA",
+                              "EXPORTADA",
+                              "IMPORTADA",
+                              "EN_COMPARATIVA",
+                              "EN_AUTORIZACION",
+                              "AUTORIZADA",
+                              "OC_GENERADA",
+                              "ENTREGADA",
+                            ] as Estatus[]
+                          ).map((st) => (
+                            <option key={st} value={st}>
+                              {ESTATUS[st].etiqueta}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          className="flex h-9 rounded-md border border-input bg-background px-2.5 py-1 text-xs"
+                          value={ofertasComp}
+                          onChange={(e) =>
+                            setOfertasComp(
+                              e.target.value as
+                                | "TODAS"
+                                | "SIN_OFERTAS"
+                                | "EN_PROCESO"
+                                | "COMPLETAS"
+                                | "CON_GANADORA"
+                            )
+                          }
+                        >
+                          <option value="TODAS">Todas las ofertas</option>
+                          <option value="SIN_OFERTAS">Sin ofertas (0)</option>
+                          <option value="EN_PROCESO">Incompletas (1-2)</option>
+                          <option value="COMPLETAS">Completas (3+)</option>
+                          <option value="CON_GANADORA">Con ganadora</option>
+                        </select>
+                        <select
+                          className="flex h-9 rounded-md border border-input bg-background px-2.5 py-1 text-xs"
+                          value={areaComp}
+                          onChange={(e) => setAreaComp(e.target.value)}
+                        >
+                          <option value="">Todas las áreas</option>
+                          {catalogos.areas.map((a) => (
+                            <option key={a.codigo} value={a.codigo}>
+                              {a.nombre}
+                            </option>
+                          ))}
+                        </select>
+                        {hayFiltrosComp && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-9 w-9"
+                            title="Limpiar filtros"
+                            onClick={() => {
+                              setBusquedaComp("");
+                              setFechaComp(undefined);
+                              setEstatusComp("EN_PROCESO");
+                              setOfertasComp("TODAS");
+                              setAreaComp("");
+                            }}
+                          >
+                            <Eraser className="h-4 w-4" />
+                            <span className="sr-only">Limpiar filtros</span>
+                          </Button>
+                        )}
+                      </div>
+                      <span className="text-xs text-muted-foreground whitespace-nowrap">
+                        Mostrando {compFiltradas.length} de {baseComp.length}
+                      </span>
+                    </div>
+
+                    {!compFiltradas.length ? (
+                      <div className="py-12 text-center text-sm text-muted-foreground space-y-2">
+                        <div>
+                          {hayFiltrosComp
+                            ? "No se encontraron solicitudes con esos filtros."
+                            : "No hay solicitudes en etapa de cotización en este momento."}
+                        </div>
+                        {hayFiltrosComp && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 text-xs gap-1"
+                            onClick={() => {
+                              setBusquedaComp("");
+                              setFechaComp(undefined);
+                              setEstatusComp("EN_PROCESO");
+                              setOfertasComp("TODAS");
+                              setAreaComp("");
+                            }}
+                          >
+                            <Eraser className="h-3.5 w-3.5" /> Limpiar filtros
+                          </Button>
+                        )}
                       </div>
                     ) : (
                       <div className="rounded-md border overflow-x-auto">
@@ -5700,7 +6215,7 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
                             </TableRow>
                           </TableHeader>
                           <TableBody>
-                            {enProceso.map((s) => {
+                            {compFiltradas.map((s) => {
                               const ofs = s.comparativas ?? [];
                               const res = resumenComparativa(ofs);
                               const areaNom = catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? s.area;

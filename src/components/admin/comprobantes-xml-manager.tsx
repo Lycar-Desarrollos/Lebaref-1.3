@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { DateRange } from "react-day-picker";
 import { collection, doc, onSnapshot, setDoc } from "firebase/firestore";
+import { DateRangeFilter, enRangoFecha } from "@/components/ui/date-range-filter";
 import * as XLSX from "xlsx";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/hooks/use-auth";
@@ -58,6 +60,7 @@ import {
   Loader2,
   ShieldCheck,
   ReceiptText,
+  Eraser,
   Edit,
   Eye,
   AlertTriangle,
@@ -244,6 +247,7 @@ export function ComprobantesXmlManager() {
   const [filtroCategoria, setFiltroCategoria] = useState("TODAS");
   const [soloSinVincular, setSoloSinVincular] = useState(false);
   const [soloPpd, setSoloPpd] = useState(false);
+  const [fechaRango, setFechaRango] = useState<DateRange | undefined>(undefined);
   const [busqueda, setBusqueda] = useState("");
 
   const [modalAbierto, setModalAbierto] = useState(false);
@@ -830,6 +834,7 @@ export function ComprobantesXmlManager() {
       .filter((x) => filtroCategoria === "TODAS" || (x.categoria || "") === filtroCategoria)
       .filter((x) => !soloSinVincular || !x.folioSolicitud)
       .filter((x) => !soloPpd || (x.metodoPago || "").toUpperCase() === "PPD")
+      .filter((x) => enRangoFecha(x.fecha || x.creadoEn, fechaRango))
       .filter((x) => {
         if (!q) return true;
         return [
@@ -849,7 +854,7 @@ export function ComprobantesXmlManager() {
           .includes(q);
       })
       .sort((a, b) => b.creadoEn - a.creadoEn);
-  }, [items, filtroEstatus, filtroCategoria, soloSinVincular, soloPpd, busqueda]);
+  }, [items, filtroEstatus, filtroCategoria, soloSinVincular, soloPpd, fechaRango, busqueda]);
 
   const kpis = useMemo(() => {
     const pend = items.filter((x) => x.estatus === "PENDIENTE");
@@ -995,14 +1000,41 @@ export function ComprobantesXmlManager() {
                 Solo PPD
               </label>
             </div>
-            <div className="relative flex-1 min-w-[220px] max-w-sm">
-              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                className="h-9 pl-8 text-xs"
-                placeholder="Buscar UUID, RFC, proveedor, OC, proyecto…"
-                value={busqueda}
-                onChange={(e) => setBusqueda(e.target.value)}
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px] justify-end">
+              <DateRangeFilter
+                date={fechaRango}
+                onChange={setFechaRango}
+                className="h-9 text-xs sm:w-[215px]"
               />
+              <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                <Input
+                  className="h-9 pl-8 text-xs"
+                  placeholder="Buscar UUID, RFC, proveedor, OC, proyecto…"
+                  value={busqueda}
+                  onChange={(e) => setBusqueda(e.target.value)}
+                />
+              </div>
+              {(Boolean(busqueda) || filtroEstatus !== "TODOS" || filtroCategoria !== "TODAS" || soloSinVincular || soloPpd || Boolean(fechaRango?.from)) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-9 w-9"
+                  title="Limpiar filtros"
+                  onClick={() => {
+                    setBusqueda("");
+                    setFiltroEstatus("TODOS");
+                    setFiltroCategoria("TODAS");
+                    setSoloSinVincular(false);
+                    setSoloPpd(false);
+                    setFechaRango(undefined);
+                  }}
+                >
+                  <Eraser className="h-4 w-4" />
+                  <span className="sr-only">Limpiar filtros</span>
+                </Button>
+              )}
             </div>
           </div>
 
