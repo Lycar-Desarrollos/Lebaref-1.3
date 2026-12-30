@@ -652,7 +652,8 @@ export async function cambiarAvance(
   s: Solicitud,
   estatus: Estatus,
   folioSistemaLocal: string,
-  comentario: string
+  comentario: string,
+  accion = "Actualizó el avance"
 ) {
   const b = writeBatch(db);
   b.update(doc(db, "solicitudes", s.folioWeb), {
@@ -660,7 +661,7 @@ export async function cambiarAvance(
     folioSistemaLocal: folioSistemaLocal.trim(),
     actualizadaEn: Date.now(),
   });
-  agregarEvento(b, s.folioWeb, perfil, "Actualizó el avance", s.estatus, estatus, comentario);
+  agregarEvento(b, s.folioWeb, perfil, accion, s.estatus, estatus, comentario);
   await b.commit();
 }
 

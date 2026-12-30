@@ -13,6 +13,7 @@ import {
 import {
   ModalCotizacionProveedor,
   guardarPrefillOrdenCompra,
+  guardarPrefillOrdenCompraDesdeSolicitud,
   type ProveedorRef,
 } from "@/components/admin/comparativas-modal";
 import { collection, doc, onSnapshot, query, setDoc, updateDoc, where } from "firebase/firestore";
@@ -1832,19 +1833,42 @@ function DetalleYRevisionSolicitud({
     previa?.motivos.filter((m) => m !== "SOLICITA_COMPRAS") ?? []
   );
 
-  // Estado de Avance OC / Retorno Sistema Local (Fase 2)
+  // Orden de etapas para detectar retrocesos y exigir motivo obligatorio
+  const ORDEN_ESTATUS_SEGUIMIENTO: Partial<Record<Estatus, number>> = {
+    APROBADA: 1,
+    EXPORTADA: 2,
+    IMPORTADA: 2,
+    EN_COMPARATIVA: 3,
+    EN_AUTORIZACION: 4,
+    AUTORIZADA: 5,
+    OC_PARCIAL: 6,
+    OC_GENERADA: 7,
+    LISTO_ALMACEN: 8,
+    ENTREGADA: 9,
+  };
+
+  // Estado de Seguimiento de Compra, Recepción y Entrega
   const sugerirSiguienteFase2 = (st: Estatus): Estatus => {
     if (st === "APROBADA") return "EN_COMPARATIVA";
     if (st === "EXPORTADA") return "IMPORTADA";
     if (st === "IMPORTADA") return "EN_COMPARATIVA";
     if (st === "LISTO_ALMACEN") return "ENTREGADA";
     if (st === "OC_GENERADA") return "LISTO_ALMACEN";
+    if (st === "ENTREGADA") return "ENTREGADA";
     return "OC_GENERADA";
   };
   const [nuevoEstatusOc, setNuevoEstatusOc] = useState<Estatus>(() => sugerirSiguienteFase2(s.estatus));
   const [folioLocalOc, setFolioLocalOc] = useState(s.folioSistemaLocal || "");
   const [comentarioOc, setComentarioOc] = useState("");
   const [mostrarCotizacionOpcional, setMostrarCotizacionOpcional] = useState(false);
+
+  useEffect(() => {
+    setNuevoEstatusOc(sugerirSiguienteFase2(s.estatus));
+  }, [s.estatus]);
+
+  const esRetrocesoEstatus =
+    (ORDEN_ESTATUS_SEGUIMIENTO[nuevoEstatusOc] ?? 0) <
+    (ORDEN_ESTATUS_SEGUIMIENTO[s.estatus] ?? 0);
 
   // Estado del Cuadro Comparativo Multi-Proveedor
   const routerDetalle = useRouter();
@@ -2270,19 +2294,32 @@ function DetalleYRevisionSolicitud({
   }
 
   async function handleGuardarAvanceOc() {
-    if (["OC_PARCIAL", "OC_GENERADA"].includes(nuevoEstatusOc) && !folioLocalOc.trim()) {
+    if (esRetrocesoEstatus && comentarioOc.trim().length < 5) {
       toast({
-        title: "Folio SOL / OC requerido",
-        description: "Escribe el folio de la solicitud u Orden de Compra del sistema local.",
+        title: "Motivo obligatorio al regresar de estatus",
+        description:
+          "Explica brevemente (mín. 5 caracteres) por qué regresas la solicitud para que quede registrado en el historial.",
         variant: "destructive",
       });
       return;
     }
     setOcupado(true);
     try {
-      await cambiarAvance(perfil, s, nuevoEstatusOc, folioLocalOc, comentarioOc.trim());
+      await cambiarAvance(
+        perfil,
+        s,
+        nuevoEstatusOc,
+        folioLocalOc.trim(),
+        comentarioOc.trim(),
+        esRetrocesoEstatus ? "Regresó estatus (retroceso)" : "Actualizó el avance"
+      );
       setComentarioOc("");
-      toast({ title: "Avance actualizado", description: `Estatus cambiado a ${ESTATUS[nuevoEstatusOc].etiqueta}.` });
+      toast({
+        title: esRetrocesoEstatus ? "Estatus regresado" : "Avance actualizado",
+        description: esRetrocesoEstatus
+          ? `Regresó de ${ESTATUS[s.estatus].etiqueta} a ${ESTATUS[nuevoEstatusOc].etiqueta} con motivo registrado.`
+          : `Estatus cambiado a ${ESTATUS[nuevoEstatusOc].etiqueta}.`,
+      });
     } catch (e) {
       toast({ title: "Error", description: (e as Error).message, variant: "destructive" });
     } finally {
@@ -2366,13 +2403,20 @@ function DetalleYRevisionSolicitud({
               {s.urgencia === "URGENTE" ? "Quitar Urgente" : "Marcar Urgente"}
             </Button>
           )}
-          <Button variant="outline" size="sm" onClick={handleDescargarPdf} disabled={ocupado}>
+          <Button size="sm" onClick={handleDescargarPdf} disabled={ocupado}>
             <FileText className="h-4 w-4 mr-1.5" /> Descargar PDF
           </Button>
           {puedeGestionarCompras && s.estatus !== "BORRADOR" && s.estatus !== "CANCELADA" && (
-            <Button size="sm" onClick={handleExportarContratoV1} disabled={ocupado}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="text-muted-foreground"
+              onClick={handleExportarContratoV1}
+              disabled={ocupado}
+              title="Exportación opcional CSV + PDF para sistema local"
+            >
               <Download className="h-4 w-4 mr-1.5" />
-              {pendienteDeExportar(s) ? "Exportar CSV + PDF" : "Re-descargar CSV + PDF"}
+              CSV + PDF (Local)
             </Button>
           )}
           {((propia && ["BORRADOR", "ENVIADA"].includes(s.estatus)) ||
@@ -2435,7 +2479,7 @@ function DetalleYRevisionSolicitud({
           </div>
           {puedeGestionarCompras && (
             <div>
-              <span className="text-xs text-muted-foreground block">Folio Sistema Local</span>
+              <span className="text-xs text-muted-foreground block">Folio OC / Ref. externa</span>
               <span className="font-mono font-medium">{s.folioSistemaLocal || "—"}</span>
             </div>
           )}
@@ -2463,7 +2507,7 @@ function DetalleYRevisionSolicitud({
             </CardTitle>
             {puedeGestionarCompras && (
               <CardDescription>
-                Vincula conceptos libres al catálogo o asigna su código PRD antes de exportar al sistema local.{" "}
+                Vincula conceptos al catálogo o asigna código PRD si usarás exportación al sistema local (opcional).{" "}
                 {sinPrd > 0 ? (
                   <Badge variant="outline" className="ml-1 text-amber-700 border-amber-300">
                     {sinPrd} sin código PRD
@@ -2654,6 +2698,50 @@ function DetalleYRevisionSolicitud({
         </CardContent>
       </Card>
 
+      {/* Panel de Decisión para Jefe de Área / Dirección */}
+      {(etapa1 || etapa2) && (
+        <Card className="border-primary/40 bg-primary/5">
+          <CardContent className="p-4 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="font-semibold text-sm">
+                {etapa2
+                  ? `¿Autorizas la compra cotizada por ${pesos(s.autorizacion!.monto)} sin IVA (${s.autorizacion!.proveedor})?`
+                  : "¿Se necesita este material en el área y las cantidades son correctas?"}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {etapa2
+                  ? `Nivel requerido por matriz: ${NIVELES[s.autorizacion!.nivel]}`
+                  : "Etapa 1: Aprobación de necesidad para pasar a Compras."}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {etapa1 ? (
+                <>
+                  <Button size="sm" onClick={() => setModalAccion("aprobar")}>
+                    <CheckCircle2 className="h-4 w-4 mr-1.5" /> Aprobar (pasar a Compras)
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setModalAccion("devolver")}>
+                    <RotateCcw className="h-4 w-4 mr-1.5" /> No aprobar (corregir y reenviar)
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button size="sm" onClick={() => setModalAccion("autorizar")}>
+                    <CheckCircle2 className="h-4 w-4 mr-1.5" /> Autorizar Compra
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setModalAccion("recotizar")}>
+                    Pedir otra cotización
+                  </Button>
+                  <Button variant="destructive" size="sm" onClick={() => setModalAccion("rechazarCompra")}>
+                    Rechazar Compra
+                  </Button>
+                </>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Panel de Evaluación y Surtido del Pedido (Solo visible para Compras / Almacén) */}
       {puedeGestionarCompras && !["CANCELADA", "ENTREGADA", "RECHAZADA"].includes(s.estatus) && (
         <Card className="border-blue-300/80 bg-blue-50/30 dark:bg-blue-950/15 dark:border-blue-900">
@@ -2763,125 +2851,6 @@ function DetalleYRevisionSolicitud({
                 </div>
               );
             })}
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Panel de Decisión para Jefe de Área / Dirección */}
-      {(etapa1 || etapa2) && (
-        <Card className="border-primary/40 bg-primary/5">
-          <CardContent className="p-4 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="font-semibold text-sm">
-                {etapa2
-                  ? `¿Autorizas la compra cotizada por ${pesos(s.autorizacion!.monto)} sin IVA (${s.autorizacion!.proveedor})?`
-                  : "¿Se necesita este material en el área y las cantidades son correctas?"}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {etapa2
-                  ? `Nivel requerido por matriz: ${NIVELES[s.autorizacion!.nivel]}`
-                  : "Etapa 1: Aprobación de necesidad para pasar a Compras."}
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {etapa1 ? (
-                <>
-                  <Button size="sm" onClick={() => setModalAccion("aprobar")}>
-                    <CheckCircle2 className="h-4 w-4 mr-1.5" /> Aprobar (pasar a Compras)
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => setModalAccion("devolver")}>
-                    <RotateCcw className="h-4 w-4 mr-1.5" /> No aprobar (corregir y reenviar)
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button size="sm" onClick={() => setModalAccion("autorizar")}>
-                    <CheckCircle2 className="h-4 w-4 mr-1.5" /> Autorizar Compra
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => setModalAccion("recotizar")}>
-                    Pedir otra cotización
-                  </Button>
-                  <Button variant="destructive" size="sm" onClick={() => setModalAccion("rechazarCompra")}>
-                    Rechazar Compra
-                  </Button>
-                </>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Fase 2 · En el sistema local (Avance / Retorno directo desde APROBADA / EXPORTADA) */}
-      {puedeGestionarCompras &&
-        ["APROBADA", "EXPORTADA", "IMPORTADA", "EN_COMPARATIVA", "AUTORIZADA", "OC_PARCIAL", "OC_GENERADA", "LISTO_ALMACEN"].includes(s.estatus) && (
-        <Card className="border-sky-300/80 dark:border-sky-800">
-          <CardHeader className="pb-3 flex flex-row flex-wrap items-center justify-between gap-2">
-            <div>
-              <CardTitle className="text-base">Fase 2 · Avance en el sistema local / Retorno</CardTitle>
-              <CardDescription className="text-xs">
-                Actualiza aquí manualmente o sube el <b>CSV de Retorno</b> en la Bandeja de Compras (Folio <code>SOL-...</code> / OC). Marca <b>Listo en Almacén</b> cuando llegue a bodega.
-              </CardDescription>
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="gap-1.5 border-emerald-400 text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300"
-              onClick={() => {
-                const tel = (s.solicitante.telefono || "").replace(/\D/g, "");
-                const telConLada = tel.length === 10 ? `52${tel}` : tel;
-                const listaItems = s.partidas
-                  .slice(0, 3)
-                  .map((p) => `${p.cantidad} ${p.unidad} de ${p.descripcion}`)
-                  .join(", ");
-                const msg =
-                  s.estatus === "LISTO_ALMACEN"
-                    ? `Hola ${s.solicitante.nombre}, tu solicitud ${s.folioWeb} (Proyecto: ${s.proyecto}) ya está LISTA EN ALMACÉN (${listaItems}). Puedes pasar a recogerla y firmar tu Vale de Salida.`
-                    : `Hola ${s.solicitante.nombre}, actualización de tu solicitud ${s.folioWeb} (Proyecto: ${s.proyecto}): estatus actual "${ESTATUS[s.estatus].etiqueta}" (${listaItems}).`;
-                const url = telConLada
-                  ? `https://wa.me/${telConLada}?text=${encodeURIComponent(msg)}`
-                  : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-                window.open(url, "_blank", "noopener,noreferrer");
-              }}
-            >
-              <MessageCircle className="h-4 w-4" /> Avisar por WhatsApp
-            </Button>
-          </CardHeader>
-          <CardContent className="grid gap-4 sm:grid-cols-4 items-end">
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">Nuevo Estatus</Label>
-              <select
-                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                value={nuevoEstatusOc}
-                onChange={(e) => setNuevoEstatusOc(e.target.value as Estatus)}
-              >
-                {(["IMPORTADA", "EN_COMPARATIVA", "OC_PARCIAL", "OC_GENERADA", "LISTO_ALMACEN", "ENTREGADA"] as Estatus[]).map((o) => (
-                  <option key={o} value={o}>
-                    {ESTATUS[o].etiqueta}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">Folio SOL / OC (Sistema Local)</Label>
-              <Input
-                className="font-mono"
-                placeholder="SOL-2026-0001"
-                value={folioLocalOc}
-                onChange={(e) => setFolioLocalOc(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold">Comentario</Label>
-              <Input
-                placeholder="Opcional"
-                value={comentarioOc}
-                onChange={(e) => setComentarioOc(e.target.value)}
-              />
-            </div>
-            <Button onClick={handleGuardarAvanceOc} disabled={ocupado}>
-              Guardar Avance
-            </Button>
           </CardContent>
         </Card>
       )}
@@ -3383,10 +3352,10 @@ function DetalleYRevisionSolicitud({
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-xs font-semibold">Referencia (Comparativa / OC local)</Label>
+                    <Label className="text-xs font-semibold">Referencia (Comparativa / OC externa opcional)</Label>
                     <Input
                       className="font-mono"
-                      placeholder="SOL-2026-0001"
+                      placeholder="Opcional · Ej. OC01-0001"
                       value={referenciaCot}
                       onChange={(e) => setReferenciaCot(e.target.value)}
                     />
@@ -3433,6 +3402,60 @@ function DetalleYRevisionSolicitud({
         );
       })()}
 
+      {/* Compra Autorizada · Lista para Orden de Compra (15 ODC) */}
+      {puedeGestionarCompras && ["AUTORIZADA", "OC_PARCIAL"].includes(s.estatus) && (() => {
+        const ganadora = comparativas.find((o) => Boolean(o.seleccionada));
+        const provMostrar = ganadora?.proveedor || s.autorizacion?.proveedor || "";
+        const montoMostrar = ganadora?.montoSinIva ?? s.autorizacion?.monto ?? null;
+        return (
+          <Card className="border-indigo-300 bg-indigo-50/40 dark:border-indigo-800 dark:bg-indigo-950/20">
+            <CardContent className="p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                  <p className="font-semibold text-sm">
+                    Compra Autorizada · Lista para Orden de Compra (15 ODC)
+                  </p>
+                  <Badge className="bg-indigo-600 text-white text-[10px]">
+                    {s.estatus === "OC_PARCIAL" ? "OC Parcial" : "Lista para OC"}
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {provMostrar
+                    ? `Proveedor: ${provMostrar}${montoMostrar ? ` · ${pesos(montoMostrar)} sin IVA` : ""} · ${partidas.length} partida(s).`
+                    : `${partidas.length} partida(s) autorizada(s) lista(s) para emitir su Orden de Compra (puedes elegir proveedor en el formulario).`}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => routerDetalle.push("/admin/purchase-orders")}
+                >
+                  Ver Órdenes de Compra
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
+                  onClick={() => {
+                    guardarPrefillOrdenCompraDesdeSolicitud(s, proveedoresCat);
+                    toast({
+                      title: "Datos transferidos a Órdenes de Compra",
+                      description: `Se abrirá el borrador de OC para ${s.folioWeb}.`,
+                    });
+                    routerDetalle.push("/admin/purchase-orders?prefill=1");
+                  }}
+                >
+                  <ArrowRight className="h-4 w-4" /> Generar Orden de Compra
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        );
+      })()}
+
       {/* Resumen de Cotización Autorizada */}
       {s.autorizacion && (puedeGestionarCompras || etapa2 || perfil.esDirector || perfil.esDireccion || comparativasVisibles.length > 0) && (
         <Card>
@@ -3459,6 +3482,123 @@ function DetalleYRevisionSolicitud({
                   ? `${s.autorizacion.resueltaPor} (${fechaHora(s.autorizacion.resueltaEn)})`
                   : "Pendiente"}
               </span>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Seguimiento de Compra, Recepción y Entrega (Folio / CSV Sistema Local opcional) */}
+      {puedeGestionarCompras &&
+        ["APROBADA", "EXPORTADA", "IMPORTADA", "EN_COMPARATIVA", "AUTORIZADA", "OC_PARCIAL", "OC_GENERADA", "LISTO_ALMACEN", "ENTREGADA"].includes(s.estatus) && (
+        <Card className={esRetrocesoEstatus ? "border-amber-400 dark:border-amber-700" : "border-sky-300/80 dark:border-sky-800"}>
+          <CardHeader className="pb-3 flex flex-row flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base">Seguimiento de Compra, Recepción y Entrega</CardTitle>
+              <CardDescription className="text-xs">
+                Actualiza el avance del pedido (OC generada, Listo en Almacén, Entregada). El folio externo o retorno CSV del sistema local es opcional.
+              </CardDescription>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="gap-1.5 border-emerald-400 text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300"
+              onClick={() => {
+                const tel = (s.solicitante.telefono || "").replace(/\D/g, "");
+                const telConLada = tel.length === 10 ? `52${tel}` : tel;
+                const listaItems = s.partidas
+                  .slice(0, 3)
+                  .map((p) => `${p.cantidad} ${p.unidad} de ${p.descripcion}`)
+                  .join(", ");
+                const msg =
+                  s.estatus === "LISTO_ALMACEN"
+                    ? `Hola ${s.solicitante.nombre}, tu solicitud ${s.folioWeb} (Proyecto: ${s.proyecto}) ya está LISTA EN ALMACÉN (${listaItems}). Puedes pasar a recogerla y firmar tu Vale de Salida.`
+                    : `Hola ${s.solicitante.nombre}, actualización de tu solicitud ${s.folioWeb} (Proyecto: ${s.proyecto}): estatus actual "${ESTATUS[s.estatus].etiqueta}" (${listaItems}).`;
+                const url = telConLada
+                  ? `https://wa.me/${telConLada}?text=${encodeURIComponent(msg)}`
+                  : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+                window.open(url, "_blank", "noopener,noreferrer");
+              }}
+            >
+              <MessageCircle className="h-4 w-4" /> Avisar por WhatsApp
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {esRetrocesoEstatus && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50/90 dark:border-amber-800 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2">
+                <RotateCcw className="h-4 w-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
+                <span>
+                  <b>Retroceso de estatus:</b> Vas a regresar de{" "}
+                  <b>&ldquo;{ESTATUS[s.estatus].etiqueta}&rdquo;</b> a{" "}
+                  <b>&ldquo;{ESTATUS[nuevoEstatusOc].etiqueta}&rdquo;</b>. Escribe el motivo obligatorio para que el equipo y el ingeniero sepan por qué regresó.
+                </span>
+              </div>
+            )}
+            <div className="grid gap-4 sm:grid-cols-4 items-end">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Nuevo Estatus</Label>
+                <select
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  value={nuevoEstatusOc}
+                  onChange={(e) => setNuevoEstatusOc(e.target.value as Estatus)}
+                >
+                  {(["APROBADA", "IMPORTADA", "EN_COMPARATIVA", "AUTORIZADA", "OC_PARCIAL", "OC_GENERADA", "LISTO_ALMACEN", "ENTREGADA"] as Estatus[]).map((o) => {
+                    const esAtras =
+                      (ORDEN_ESTATUS_SEGUIMIENTO[o] ?? 0) <
+                      (ORDEN_ESTATUS_SEGUIMIENTO[s.estatus] ?? 0);
+                    return (
+                      <option key={o} value={o}>
+                        {ESTATUS[o].etiqueta}
+                        {esAtras ? " (← Retroceso)" : ""}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Folio OC / Ref. sistema local (opcional)</Label>
+                <Input
+                  className="font-mono"
+                  placeholder="Opcional · Ej. OC01-0001 o SOL-..."
+                  value={folioLocalOc}
+                  onChange={(e) => setFolioLocalOc(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label
+                  className={`text-xs font-semibold ${
+                    esRetrocesoEstatus ? "text-amber-800 dark:text-amber-300" : ""
+                  }`}
+                >
+                  {esRetrocesoEstatus ? "Motivo del retroceso *" : "Comentario (opcional)"}
+                </Label>
+                <Input
+                  className={
+                    esRetrocesoEstatus
+                      ? "border-amber-400 focus-visible:ring-amber-400"
+                      : ""
+                  }
+                  placeholder={
+                    esRetrocesoEstatus
+                      ? "Ej. Proveedor sin stock, se recotiza con alterno…"
+                      : "Opcional"
+                  }
+                  value={comentarioOc}
+                  onChange={(e) => setComentarioOc(e.target.value)}
+                />
+              </div>
+              <Button
+                onClick={handleGuardarAvanceOc}
+                disabled={ocupado}
+                className={
+                  esRetrocesoEstatus
+                    ? "bg-amber-600 hover:bg-amber-700 text-white gap-1.5"
+                    : ""
+                }
+              >
+                {esRetrocesoEstatus && <RotateCcw className="h-4 w-4" />}
+                {esRetrocesoEstatus ? "Confirmar Retroceso" : "Guardar Avance"}
+              </Button>
             </div>
           </CardContent>
         </Card>
@@ -3621,6 +3761,7 @@ function BandejaComprasSection({
   const { toast } = useToast();
   const [modoVista, setModoVista] = useState<"kanban" | "lista">("kanban");
   const [mostrarEspera, setMostrarEspera] = useState(false);
+  const [mostrarPuenteLocal, setMostrarPuenteLocal] = useState(false);
   const [filtro, setFiltro] = useState<FiltroBandeja>("todas");
   const [busqueda, setBusqueda] = useState("");
   const [area, setArea] = useState("");
@@ -3840,6 +3981,12 @@ function BandejaComprasSection({
             {prd.conPrd}/{prd.total} PRD{prd.sinPrd > 0 ? ` · ${prd.sinPrd} sin PRD` : ""}
           </span>
 
+          {s.estatus === "AUTORIZADA" && (
+            <span className="inline-flex items-center rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800 px-1.5 py-0.5 text-[10px] font-semibold">
+              Lista para OC
+            </span>
+          )}
+
           {s.autorizacion && (
             <span className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-foreground">
               {pesos(s.autorizacion.monto)}
@@ -3986,13 +4133,25 @@ function BandejaComprasSection({
               Cerradas ({kanbanData.cerradas.length})
             </Button>
           )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-9 gap-1 text-xs text-muted-foreground border border-dashed"
+            onClick={() => setMostrarPuenteLocal((v) => !v)}
+            title="Mostrar u ocultar herramientas opcionales de exportación/retorno CSV para sistema local"
+          >
+            Sistema Local (CSV)
+            {mostrarPuenteLocal ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </Button>
         </div>
       </div>
 
-      {/* Acciones de Puente CSV v1 <-> Retorno Sistema Local */}
+      {/* Acciones opcionales de Puente CSV v1 <-> Retorno Sistema Local (colapsado por defecto) */}
+      {mostrarPuenteLocal && (
       <div id="tour-acciones-csv-lote" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/30 px-3 py-2">
         <div className="text-[11px] text-muted-foreground">
-          <b>Puente con sistema local:</b> exporta el lote <code>CSV v1</code> + PDF o importa el retorno de estatus (<code>SOL-...</code>).
+          <b>Puente opcional con sistema local:</b> exporta el lote <code>CSV v1</code> + PDF o importa el retorno de estatus (<code>SOL-...</code>).
           {modoVista === "kanban" && (
             <span className="ml-1">Cambia a <b>Lista</b> para marcar varias solicitudes y exportar en lote.</span>
           )}
@@ -4046,6 +4205,7 @@ function BandejaComprasSection({
           )}
         </div>
       </div>
+      )}
 
       {/* VISTA KANBAN DE 6 ESTACIONES + CARRIL MORADO (SOLO PRESUPUESTO) */}
       {modoVista === "kanban" ? (

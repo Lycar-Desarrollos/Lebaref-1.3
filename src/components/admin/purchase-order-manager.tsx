@@ -37,7 +37,7 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
 } from "@/components/ui/dropdown-menu";
-import { MoreHorizontal, PlusCircle, Download, Trash2, Edit, Loader2, FileSpreadsheet, ArrowUpDown, Calendar as CalendarIcon, Eraser, ChevronDown } from "lucide-react";
+import { MoreHorizontal, PlusCircle, Download, Trash2, Edit, Loader2, FileSpreadsheet, ArrowUpDown, Calendar as CalendarIcon, Eraser, ChevronDown, ChevronUp, ArrowRight, CheckCircle2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -68,6 +68,12 @@ import { Badge } from "../ui/badge";
 import { useAuth } from "@/hooks/use-auth";
 import { errorEmitter } from "@/lib/error-emitter";
 import { FirestorePermissionError } from "@/lib/errors";
+import {
+  construirPrefillOrdenCompraDesdeSolicitud,
+  type ProveedorRef,
+  type PurchaseOrderPrefillPayload,
+} from "@/components/admin/comparativas-modal";
+import type { Solicitud } from "@/lib/solicitudes-tipos";
 import type { Quote } from "./quote-manager";
 import { DateRange } from "react-day-picker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -380,8 +386,41 @@ export function PurchaseOrderManager() {
   const [sorting, setSorting] = useState<SortingState>([{ id: 'date', desc: true }]);
   const [date, setDate] = useState<DateRange | undefined>(undefined);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
+  const [solicitudesAutorizadas, setSolicitudesAutorizadas] = useState<Solicitud[]>([]);
+  const [proveedoresCat, setProveedoresCat] = useState<ProveedorRef[]>([]);
+  const [mostrarAutorizadas, setMostrarAutorizadas] = useState(true);
 
-  // Detectar ?prefill=1 desde Cuadro Comparativo sin usar useSearchParams() (evita fallos de prerender)
+  const aplicarPrefillEnFormulario = useCallback((p: PurchaseOrderPrefillPayload) => {
+    const isCredit = p.condicionesPago && !String(p.condicionesPago).toLowerCase().includes("contado");
+    const diasMatch = /\d+/.exec(String(p.condicionesPago || ""));
+    const details = [
+      p.supplierName,
+      p.rfc ? `RFC: ${p.rfc}` : "",
+      p.address || "",
+      p.telefono ? `Tel: ${p.telefono}` : "",
+      p.correo ? `Correo: ${p.correo}` : "",
+    ].filter(Boolean).join("\n");
+    setSelectedPO({
+      supplierId: p.supplierId || "",
+      supplierName: p.supplierName || "",
+      supplierDetails: details,
+      solicitudFolio: p.solicitudFolio || "",
+      projectOrCostCenter: p.proyecto || "",
+      deliveryLocation: p.deliveryLocation || "",
+      receiverContact: p.receiverContact || "",
+      currency: p.moneda || "MXN",
+      tipoPago: isCredit ? "Crédito" : "Contado",
+      diasCredito: isCredit && diasMatch ? diasMatch[0] : "0",
+      iva: typeof p.ivaPorcentaje === "number" ? p.ivaPorcentaje : 16,
+      discountPercentage: Number(p.discountPercentage) || 0,
+      items: Array.isArray(p.items) ? p.items : [],
+      observations: p.observations || "",
+      status: "Borrador",
+    });
+    setIsFormOpen(true);
+  }, []);
+
+  // Detectar ?prefill=1 desde Cuadro Comparativo / Solicitud Autorizada sin usar useSearchParams() (evita fallos de prerender)
   useEffect(() => {
     if (typeof window === "undefined" || !userProfile) return;
     const params = new URLSearchParams(window.location.search);
@@ -390,39 +429,13 @@ export function PurchaseOrderManager() {
       const raw = sessionStorage.getItem("lebaref_po_prefill");
       if (!raw) return;
       sessionStorage.removeItem("lebaref_po_prefill");
-      const p = JSON.parse(raw);
-      const isCredit = p.condicionesPago && !String(p.condicionesPago).toLowerCase().includes("contado");
-      const diasMatch = /\d+/.exec(String(p.condicionesPago || ""));
-      const details = [
-        p.supplierName,
-        p.rfc ? `RFC: ${p.rfc}` : "",
-        p.address || "",
-        p.telefono ? `Tel: ${p.telefono}` : "",
-        p.correo ? `Correo: ${p.correo}` : "",
-      ].filter(Boolean).join("\n");
-      setSelectedPO({
-        supplierId: p.supplierId || "",
-        supplierName: p.supplierName || "",
-        supplierDetails: details,
-        solicitudFolio: p.solicitudFolio || "",
-        projectOrCostCenter: p.proyecto || "",
-        deliveryLocation: p.deliveryLocation || "",
-        receiverContact: p.receiverContact || "",
-        currency: p.moneda || "MXN",
-        tipoPago: isCredit ? "Crédito" : "Contado",
-        diasCredito: isCredit && diasMatch ? diasMatch[0] : "0",
-        iva: typeof p.ivaPorcentaje === "number" ? p.ivaPorcentaje : 16,
-        discountPercentage: Number(p.discountPercentage) || 0,
-        items: Array.isArray(p.items) ? p.items : [],
-        observations: p.observations || "",
-        status: "Borrador",
-      });
-      setIsFormOpen(true);
+      const p = JSON.parse(raw) as PurchaseOrderPrefillPayload;
+      aplicarPrefillEnFormulario(p);
       window.history.replaceState({}, "", window.location.pathname);
     } catch {
       // Ignorar payload inválido
     }
-  }, [userProfile]);
+  }, [userProfile, aplicarPrefillEnFormulario]);
 
   useEffect(() => {
     if (authIsLoading) return;
@@ -487,9 +500,59 @@ export function PurchaseOrderManager() {
       setQuotes([]);
     }
 
+    const canReadSolicitudesAut =
+      userProfile.role === "admin" ||
+      Boolean(perms.purchase_requests_encargado || perms.purchase_requests_all);
+    let unsubscribeAutorizadas: (() => void) | null = null;
+    let unsubscribeSuppliers: (() => void) | null = null;
+    if (canReadSolicitudesAut) {
+      const qAut = query(
+        collection(db, "solicitudes"),
+        where("estatus", "in", ["AUTORIZADA", "OC_PARCIAL"])
+      );
+      unsubscribeAutorizadas = onSnapshot(
+        qAut,
+        (snapshot) => {
+          const lista = snapshot.docs
+            .map((d) => ({ folioWeb: d.id, ...d.data() } as Solicitud))
+            .sort((a, b) => (Number(b.actualizadaEn) || 0) - (Number(a.actualizadaEn) || 0));
+          setSolicitudesAutorizadas(lista);
+        },
+        () => setSolicitudesAutorizadas([])
+      );
+      unsubscribeSuppliers = onSnapshot(
+        collection(db, "suppliers"),
+        (snapshot) => {
+          setProveedoresCat(
+            snapshot.docs
+              .map((d) => {
+                const x = d.data();
+                return {
+                  id: d.id,
+                  name: String(x.name || ""),
+                  rfc: String(x.rfc || ""),
+                  contactPerson: String(x.contactPerson || ""),
+                  phone: String(x.phone || ""),
+                  email: String(x.email || ""),
+                  creditTime: String(x.creditTime || ""),
+                  address: String(x.address || ""),
+                };
+              })
+              .sort((a, b) => a.name.localeCompare(b.name))
+          );
+        },
+        () => setProveedoresCat([])
+      );
+    } else {
+      setSolicitudesAutorizadas([]);
+      setProveedoresCat([]);
+    }
+
     return () => {
       unsubscribe();
       if (unsubscribeQuotes) unsubscribeQuotes();
+      if (unsubscribeAutorizadas) unsubscribeAutorizadas();
+      if (unsubscribeSuppliers) unsubscribeSuppliers();
     };
   }, [user, userProfile, isProfileLoading, toast]);
 
@@ -553,9 +616,37 @@ export function PurchaseOrderManager() {
                   userId: user.uid,
                 });
             });
+            const folioVinculado = String(poData.solicitudFolio || "").trim();
+            if (folioVinculado) {
+              try {
+                const ahora = Date.now();
+                await updateDoc(doc(db, "solicitudes", folioVinculado), {
+                  estatus: "OC_GENERADA",
+                  actualizadaEn: ahora,
+                });
+                await addDoc(collection(db, "solicitudes", folioVinculado, "eventos"), {
+                  fecha: ahora,
+                  usuarioUid: user.uid,
+                  usuarioNombre:
+                    (userProfile as any)?.name ||
+                    (userProfile as any)?.displayName ||
+                    user.displayName ||
+                    user.email ||
+                    "Compras",
+                  accion: "Generó Orden de Compra",
+                  estatusAnterior: "AUTORIZADA",
+                  estatusNuevo: "OC_GENERADA",
+                  comentario: `${createdPoNum} · ${reserva.codigoCorporativo} · ${poData.supplierName}`,
+                });
+              } catch {
+                // Best-effort: no interrumpe el guardado de la Orden de Compra
+              }
+            }
             toast({
               title: "Orden de Compra Creada",
-              description: `${createdPoNum} · ${reserva.codigoCorporativo} (${reserva.claveNumerica}).`,
+              description: folioVinculado
+                ? `${createdPoNum} · ${reserva.codigoCorporativo} vinculada a ${folioVinculado}.`
+                : `${createdPoNum} · ${reserva.codigoCorporativo} (${reserva.claveNumerica}).`,
             });
         }
         setIsFormOpen(false);
@@ -564,7 +655,7 @@ export function PurchaseOrderManager() {
         console.error("Error saving purchase order:", error);
         toast({ title: "Error al guardar", description: "No se pudo guardar la orden.", variant: "destructive"});
     }
-  }, [selectedPO, toast, user]);
+  }, [selectedPO, toast, user, userProfile]);
   
   const handleDelete = useCallback(async (id: string) => {
     try {
@@ -779,6 +870,91 @@ export function PurchaseOrderManager() {
           </div>
         </div>
       </div>
+
+      {/* Solicitudes Autorizadas listas para emitir Orden de Compra (15 ODC) */}
+      {solicitudesAutorizadas.length > 0 && (
+        <div className="rounded-xl border border-indigo-300/80 bg-indigo-50/40 dark:border-indigo-800 dark:bg-indigo-950/20 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setMostrarAutorizadas((v) => !v)}
+            className="w-full flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-left hover:bg-indigo-100/50 dark:hover:bg-indigo-950/40 transition-colors"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-indigo-950 dark:text-indigo-100">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              <span>
+                Solicitudes Autorizadas listas para Orden de Compra ({solicitudesAutorizadas.length})
+              </span>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-indigo-700 dark:text-indigo-300">
+              {mostrarAutorizadas ? "Ocultar" : "Mostrar"}
+              {mostrarAutorizadas ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </span>
+          </button>
+          {mostrarAutorizadas && (
+            <div className="px-4 pb-3 pt-1 grid gap-2.5 md:grid-cols-2 lg:grid-cols-3 border-t border-indigo-200/70 dark:border-indigo-900/60">
+              {solicitudesAutorizadas.map((sol) => {
+                const ganadora = (sol.comparativas ?? []).find((o) => Boolean(o.seleccionada));
+                const prov = ganadora?.proveedor || sol.autorizacion?.proveedor || "";
+                const monto = ganadora?.montoSinIva ?? sol.autorizacion?.monto ?? null;
+                return (
+                  <div
+                    key={sol.folioWeb}
+                    className="rounded-lg border bg-background p-3 flex flex-col justify-between gap-2.5 shadow-xs"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="font-mono text-xs font-bold text-primary">
+                          {sol.folioWeb}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {sol.urgencia === "URGENTE" && (
+                            <Badge variant="destructive" className="text-[9.5px] px-1.5 py-0">
+                              Urgente
+                            </Badge>
+                          )}
+                          <Badge className="bg-indigo-600 text-white text-[9.5px] px-1.5 py-0">
+                            {sol.estatus === "OC_PARCIAL" ? "OC Parcial" : "Lista para OC"}
+                          </Badge>
+                        </div>
+                      </div>
+                      {sol.codigoCorporativo && (
+                        <div className="font-mono text-[10px] text-indigo-700 dark:text-indigo-300">
+                          {sol.codigoCorporativo}
+                        </div>
+                      )}
+                      <div className="text-xs font-semibold truncate">{sol.proyecto || "Sin proyecto"}</div>
+                      <div className="text-[11px] text-muted-foreground truncate">
+                        Solicita: {sol.solicitante?.nombre || "—"}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {prov ? (
+                          <>
+                            <span className="font-medium text-foreground">{prov}</span>
+                            {monto ? ` · $${Number(monto).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""}
+                          </>
+                        ) : (
+                          <span>Proveedor por definir · {sol.partidas?.length ?? 0} partida(s)</span>
+                        )}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-8 w-full text-xs gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white"
+                      onClick={() => {
+                        const payload = construirPrefillOrdenCompraDesdeSolicitud(sol, proveedoresCat);
+                        aplicarPrefillEnFormulario(payload);
+                      }}
+                    >
+                      <ArrowRight className="h-3.5 w-3.5" /> Crear OC
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-wrap justify-between items-center gap-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">

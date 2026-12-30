@@ -58,11 +58,11 @@ export interface PurchaseOrderPrefillPayload {
   observations?: string;
 }
 
-export function guardarPrefillOrdenCompra(
+export function construirPrefillOrdenCompra(
   solicitud: Solicitud,
   oferta: OfertaProveedor,
   proveedores: ProveedorRef[] = []
-) {
+): PurchaseOrderPrefillPayload {
   const sup = proveedores.find(
     (s) => s.id === oferta.supplierId || s.name.toLowerCase() === oferta.proveedor.toLowerCase()
   );
@@ -90,7 +90,7 @@ export function guardarPrefillOrdenCompra(
           },
         ];
 
-  const payload: PurchaseOrderPrefillPayload = {
+  return {
     solicitudFolio: solicitud.folioWeb,
     folioSistemaLocal: solicitud.folioSistemaLocal || "",
     proyecto: solicitud.proyecto || "",
@@ -118,7 +118,84 @@ export function guardarPrefillOrdenCompra(
       .filter(Boolean)
       .join(" "),
   };
+}
 
+export function construirPrefillOrdenCompraDesdeSolicitud(
+  solicitud: Solicitud,
+  proveedores: ProveedorRef[] = []
+): PurchaseOrderPrefillPayload {
+  const ofertas = solicitud.comparativas ?? [];
+  const ganadora = ofertas.find((o) => Boolean(o.seleccionada));
+  if (ganadora) {
+    return construirPrefillOrdenCompra(solicitud, ganadora, proveedores);
+  }
+  if (ofertas.length === 1 && solicitud.autorizacion?.proveedor) {
+    const unica = ofertas[0];
+    if (
+      unica.proveedor.trim().toLowerCase() ===
+      solicitud.autorizacion.proveedor.trim().toLowerCase()
+    ) {
+      return construirPrefillOrdenCompra(solicitud, unica, proveedores);
+    }
+  }
+
+  const provAut = solicitud.autorizacion?.proveedor?.trim() || "";
+  const sup = provAut
+    ? proveedores.find((s) => s.name.toLowerCase() === provAut.toLowerCase())
+    : undefined;
+  const items =
+    solicitud.partidas.length > 0
+      ? solicitud.partidas.map((p) => ({
+          description: `${p.codigoLocal ? `[${p.codigoLocal}] ` : ""}${p.descripcion}`,
+          unit: p.unidad || "PZA",
+          quantity: Math.max(1, Number(p.cantidad) || 1),
+          price: Math.max(0, Number(p.precioRefSinIva) || 0),
+        }))
+      : [
+          {
+            description: `Suministro según solicitud ${solicitud.folioWeb}`,
+            unit: "SRV",
+            quantity: 1,
+            price: Math.max(0, Number(solicitud.autorizacion?.monto) || 0),
+          },
+        ];
+
+  return {
+    solicitudFolio: solicitud.folioWeb,
+    folioSistemaLocal: solicitud.folioSistemaLocal || "",
+    proyecto: solicitud.proyecto || "",
+    supplierId: sup?.id || "",
+    supplierName: provAut,
+    rfc: sup?.rfc || "",
+    contacto: sup?.contactPerson || "",
+    telefono: sup?.phone || "",
+    correo: sup?.email || "",
+    address: sup?.address || "",
+    condicionesPago: sup?.creditTime || "Contado",
+    moneda: "MXN",
+    ivaPorcentaje: 16,
+    discountPercentage: 0,
+    deliveryLocation: solicitud.direccionEntrega || solicitud.lugarEntrega || "",
+    receiverContact: solicitud.personaRecibe || solicitud.solicitante.nombre || "",
+    items,
+    observations: `Generada desde solicitud autorizada ${solicitud.folioWeb} (${solicitud.proyecto}).`,
+  };
+}
+
+export function guardarPrefillOrdenCompra(
+  solicitud: Solicitud,
+  oferta: OfertaProveedor,
+  proveedores: ProveedorRef[] = []
+) {
+  const payload = construirPrefillOrdenCompra(solicitud, oferta, proveedores);
+  sessionStorage.setItem(PO_PREFILL_STORAGE_KEY, JSON.stringify(payload));
+}
+
+export function guardarPrefillOrdenCompraDesdeSolicitud(
+  solicitud: Solicitud,
+  proveedores: ProveedorRef[] = []
+) {
+  const payload = construirPrefillOrdenCompraDesdeSolicitud(solicitud, proveedores);
   sessionStorage.setItem(PO_PREFILL_STORAGE_KEY, JSON.stringify(payload));
 }
 
