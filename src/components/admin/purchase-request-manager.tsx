@@ -628,6 +628,20 @@ function BuscadorArticulos({
                       )}
                     </div>
                   </div>
+                  {p.url && /^https?:\/\//i.test(p.url) && (
+                    <a
+                      href={p.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 shrink-0 transition-colors"
+                      title="Abrir ficha del producto en la tienda"
+                    >
+                      Ver página
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
                 </li>
               ))}
             </>
@@ -690,7 +704,23 @@ function BuscadorArticulos({
                             )}
                           </div>
                         </div>
-                        <span className="text-xs font-medium text-primary shrink-0">Elegir</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {p.url && /^https?:\/\//i.test(p.url) && (
+                            <a
+                              href={p.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 transition-colors"
+                              title="Abrir ficha del producto en la tienda"
+                            >
+                              Ver página
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                          <span className="text-xs font-medium text-primary">Elegir</span>
+                        </div>
                       </li>
                     ))
                   )}
@@ -786,6 +816,8 @@ function EditorPartida({
   const fam = familias.find((f) => f.codigo === p.familia);
   const esDeFerreteria = Boolean(p.articuloCatalogo?.startsWith("FER-"));
   const delCatalogo = Boolean(p.articuloCatalogo) && !esDeFerreteria;
+  const urlMatch = (p.notasUso || "").match(/https?:\/\/\S+/i);
+  const urlProducto = urlMatch ? urlMatch[0] : "";
   const err = (c: string) => errores[`p${indice}.${c}`];
   const set = (c: Partial<Partida>) => cambiar({ ...p, ...c });
 
@@ -808,7 +840,18 @@ function EditorPartida({
             Concepto libre
           </Badge>
         )}
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {urlProducto && (
+            <a
+              href={urlProducto}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-sky-300 bg-sky-50 px-2.5 h-8 text-xs font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 transition-colors"
+              title="Abrir ficha del producto en la tienda"
+            >
+              <ExternalLink className="h-3.5 w-3.5" /> Ver en página
+            </a>
+          )}
           {delCatalogo && (
             <Button
               type="button"
@@ -975,6 +1018,7 @@ function EditorPartida({
           <Label className="text-xs font-semibold">Uso / aplicación</Label>
           <Input
             value={p.notasUso}
+            style={urlProducto ? { textTransform: "none" } : undefined}
             placeholder="Dónde se instala o link de referencia"
             onChange={(e) => set({ notasUso: e.target.value })}
           />
@@ -2441,7 +2485,7 @@ function DetalleYRevisionSolicitud({
                               Ver ficha en ferretería
                               <ExternalLink className="h-3 w-3" />
                             </a>
-                          ) : p.notasUso.includes("https://") ? (
+                          ) : /https?:\/\//i.test(p.notasUso) ? (
                             (() => {
                               const m = p.notasUso.match(/https?:\/\/\S+/i);
                               const url = m ? m[0] : "";
