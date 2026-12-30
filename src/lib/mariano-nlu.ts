@@ -45,6 +45,9 @@ export interface UserCapabilityProfile {
   hasClients: boolean;
   hasSuppliers: boolean;
   hasReports: boolean;
+  hasFlotilla: boolean;
+  hasComprobantes: boolean;
+  hasContratos: boolean;
   normalizedArea: string;
   normalizedUserCode: string;
   rankLabel: string;
@@ -65,7 +68,10 @@ export type MarianoDataDomain =
   | "calendar"
   | "clients"
   | "suppliers"
-  | "usersDirectory";
+  | "usersDirectory"
+  | "flotilla"
+  | "comprobantes"
+  | "contratos";
 
 export interface NaturalIntentParse {
   norm: string;
@@ -275,6 +281,26 @@ export function resolveUserCapabilityProfile(ctx: {
     hasClients: has("clients"),
     hasSuppliers: has("suppliers"),
     hasReports,
+    hasFlotilla:
+      isAdmin ||
+      Boolean(
+        perms.flotilla ||
+          perms.purchase_requests_encargado ||
+          perms.purchase_requests_all
+      ),
+    hasComprobantes:
+      isAdmin ||
+      Boolean(
+        perms.comprobantes ||
+          perms.purchase_requests_encargado ||
+          perms.purchase_requests_all
+      ),
+    hasContratos:
+      isAdmin ||
+      purchasesScope === "encargado" ||
+      purchasesScope === "director" ||
+      purchasesScope === "direccion" ||
+      Boolean(perms.contratos),
     normalizedArea,
     normalizedUserCode,
     rankLabel,
@@ -631,8 +657,29 @@ export function getRequiredDomainsForMessage(
   if (/\bOT\d{2}-(?:\d{6}-)?\d+\b/i.test(message)) {
     return ["workOrders"];
   }
-  if (/\bWEB-\d{4}-\d+\b/i.test(message)) {
+  if (/\b(?:WEB|SOL)-\d{4}-\d+\b/i.test(message)) {
     return ["solicitudes"];
+  }
+
+  // Flotilla vehicular -> 1 lectura de doc (config/flotilla_vehiculos)
+  if (
+    /\b(flotilla|vehicul\w*|camioneta\w*|placas?|eco-\d+|veh-\d+|poliza\w*|seguro\s+vehicular|verificacion\w*|kilometraje|bitacora\s+vehicular|02\d{5})\b/.test(norm)
+  ) {
+    return ["flotilla"];
+  }
+
+  // Contratos corporativos (16 CTR) -> 1 lectura de doc (config/contratos_corporativos)
+  if (
+    /\b(contrato\w*|ctr-(?:lbf|clf)-|ctr-\d+|convenio\w*|arrendamiento\w*|vigencia\s+de\s+contrato\w*|16\d{5})\b/.test(norm)
+  ) {
+    return ["contratos"];
+  }
+
+  // Comprobantes XML / CFDI -> 1 lectura de doc (config/comprobantes_xml)
+  if (
+    /\b(comprobante\w*|bandeja\s+xml|cfdi|facturas?\s+xml|facturas?\s+de\s+proveedores?|contra\s*-?\s*recibo|ppd|doc-(?:lbf|clf)-|12\d{5})\b/.test(norm)
+  ) {
+    return ["comprobantes"];
   }
 
   // Resumen general / mi día -> requiere vista multi-dominio
@@ -656,6 +703,11 @@ export function getRequiredDomainsForMessage(
     return Array.from(domains);
   }
 
+  // Estándar corporativo de codificación v0.1 -> 0 lecturas de Firestore
+  if (/\b(estandar|codificacion|code\s*128|16\s+familias|clave\s+numerica|nomenclatura)\b/.test(norm)) {
+    return [];
+  }
+
   // Proveedores
   if (/\b(proveedor|proveedores)\b/.test(norm)) {
     return ["suppliers"];
@@ -666,8 +718,8 @@ export function getRequiredDomainsForMessage(
     return ["clients", "quotes"];
   }
 
-  // Compras / solicitudes
-  if (/\b(compra|compras|solicitu\w*|soli|aprobar|autoriz\w*|material\s+listo)\b/.test(norm)) {
+  // Compras / solicitudes / Kanban / vencidas / PRD / carril morado
+  if (/\b(compra|compras|solicitu\w*|soli|aprobar|autoriz\w*|material\s+listo|kanban|tablero|estacion\w*|embudo|vencid\w*|atrasad\w*|retrasad\w*|prd|presupuesto|carril\s+morado|en\s+espera)\b/.test(norm)) {
     return ["solicitudes"];
   }
 

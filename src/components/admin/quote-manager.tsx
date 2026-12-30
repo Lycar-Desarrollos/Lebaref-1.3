@@ -56,6 +56,7 @@ import autoTable from "jspdf-autotable";
 import { getAutoTableJustifyHooks, type PdfTextAlign, type PdfFontStyle } from "@/lib/pdf-text-utils";
 import { buildQuoteItemsRows, computeItemsSubtotal } from "@/lib/quote-excel";
 import { compareLebarefFolios, generateVersionedFolio } from "@/lib/folio-utils";
+import { intentarReservarCodigoCorporativo } from "@/lib/codificacion-corporativa";
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, runTransaction, getDoc, writeBatch, query, where, getDocs } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { Badge } from "../ui/badge";
@@ -180,6 +181,9 @@ export type CollectionNote = {
 export type Quote = {
   id: string;
   quoteNumber: string;
+  codigoCorporativo?: string;
+  claveNumerica?: string;
+  empresa?: "LBF" | "CLF";
   clientName: string;
   clientPhone: string;
   clientEmail?: string;
@@ -998,6 +1002,11 @@ export function QuoteManager() {
                 toast({ title: "Cotización Actualizada", description: `La cotización para ${quoteData.clientName} ha sido actualizada.` });
             }
         } else { 
+            const anioCot = Number(String(quoteData.date || "").slice(0, 4)) || new Date().getFullYear();
+            const codCorp = await intentarReservarCodigoCorporativo(db, "COT", {
+                empresa: "LBF",
+                anio: anioCot,
+            });
             const createdQuoteNumber = await runTransaction(db, async (transaction) => {
                 if (!user) throw new Error("User not authenticated");
                 const userDocRef = doc(db, "users", user.uid);
@@ -1021,7 +1030,18 @@ export function QuoteManager() {
                 transaction.update(userDocRef, { quoteCounter: newQuoteCounter });
             
                 const newQuoteRef = doc(collection(db, "quotes"));
-                transaction.set(newQuoteRef, { ...quoteData, quoteNumber: newQuoteNumber, userId: user.uid });
+                transaction.set(newQuoteRef, {
+                    ...quoteData,
+                    quoteNumber: newQuoteNumber,
+                    userId: user.uid,
+                    ...(codCorp
+                        ? {
+                              codigoCorporativo: codCorp.codigoCorporativo,
+                              claveNumerica: codCorp.claveNumerica,
+                              empresa: codCorp.empresa,
+                          }
+                        : {}),
+                });
                 return newQuoteNumber;
             });
             toast({ title: "Cotización Creada", description: `La cotización ${createdQuoteNumber} ha sido creada.` });
@@ -1202,9 +1222,16 @@ export function QuoteManager() {
         sortingFn: (rowA, rowB) =>
           compareLebarefFolios(rowA.original.quoteNumber, rowB.original.quoteNumber),
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-semibold text-foreground whitespace-nowrap">
-            {row.original.quoteNumber || "—"}
-          </span>
+          <div className="space-y-0.5">
+            <span className="font-mono text-xs font-semibold text-foreground whitespace-nowrap block">
+              {row.original.quoteNumber || "—"}
+            </span>
+            {row.original.codigoCorporativo && (
+              <span className="font-mono text-[10px] text-indigo-700 dark:text-indigo-300 whitespace-nowrap block">
+                {row.original.codigoCorporativo}
+              </span>
+            )}
+          </div>
         ),
       },
       { 

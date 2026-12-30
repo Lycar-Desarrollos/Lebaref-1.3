@@ -79,6 +79,7 @@ import { Badge } from "../ui/badge";
 import { cn } from "@/lib/utils";
 import { downloadQuotePDF, downloadQuoteExcel, type Quote } from "./quote-manager";
 import { generateVersionedFolio } from "@/lib/folio-utils";
+import { intentarReservarCodigoCorporativo } from "@/lib/codificacion-corporativa";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { QuoteForm } from "../forms/quote-form";
 import type { Client } from "./client-manager";
@@ -112,6 +113,9 @@ export type Project = z.infer<typeof projectSchema> & {
     userId: string;
     lastUpdated: any;
     createdAt: any;
+    codigoCorporativo?: string;
+    claveNumerica?: string;
+    empresa?: "LBF" | "CLF";
 };
 
 type UserProfile = {
@@ -243,7 +247,20 @@ export function ProjectManager() {
             await updateDoc(projectDoc, { ...finalData, lastUpdated: serverTimestamp() });
             toast({ title: "Proyecto Actualizado", description: "El proyecto ha sido actualizado." });
         } else {
-            const projectData = { ...finalData, lastUpdated: serverTimestamp(), createdAt: serverTimestamp(), userId: user.uid };
+            const codCorp = await intentarReservarCodigoCorporativo(db, "PRY", { empresa: "LBF" });
+            const projectData = {
+              ...finalData,
+              lastUpdated: serverTimestamp(),
+              createdAt: serverTimestamp(),
+              userId: user.uid,
+              ...(codCorp
+                ? {
+                    codigoCorporativo: codCorp.codigoCorporativo,
+                    claveNumerica: codCorp.claveNumerica,
+                    empresa: codCorp.empresa,
+                  }
+                : {}),
+            };
             await addDoc(collection(db, "projects"), projectData);
             toast({ title: "Proyecto Creado", description: "Un nuevo proyecto ha sido creado." });
         }
@@ -361,7 +378,17 @@ export function ProjectManager() {
             <Button variant="ghost" className="p-0 justify-start" onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}>
                 Cliente <ArrowUpDown className="ml-2 h-4 w-4" />
             </Button>
-        ), 
+        ),
+        cell: ({ row }) => (
+          <div className="space-y-0.5">
+            <span className="font-medium block">{row.original.client}</span>
+            {row.original.codigoCorporativo && (
+              <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0 border-indigo-300 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300">
+                {row.original.codigoCorporativo}
+              </Badge>
+            )}
+          </div>
+        ),
       },
       { accessorKey: "description", header: "Descripción", cell: ({row}) => <div className="max-w-xs whitespace-normal">{row.original.description}</div> },
       { accessorKey: "responsible", header: "Responsable", cell: ({row}) => {

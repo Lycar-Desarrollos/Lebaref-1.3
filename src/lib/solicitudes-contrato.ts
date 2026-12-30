@@ -533,21 +533,36 @@ export function parsearCsvRetornoEstatus(contenido: string): {
 }
 
 export function ejemploCsvRetornoEstatus(solicitudes: Solicitud[]): string {
-  const muestra = solicitudes.slice(0, 2);
+  const activas = solicitudes.filter((s) =>
+    ["EXPORTADA", "APROBADA", "IMPORTADA", "EN_COMPARATIVA", "OC_GENERADA"].includes(s.estatus)
+  );
+  const muestra = (activas.length > 0 ? activas : solicitudes).slice(0, 4);
+  const secuencia: Array<{ estatus: string; nota: string }> = [
+    { estatus: "IMPORTADA", nota: "Importada en sistema local con folio SOL" },
+    { estatus: "EN_COMPARATIVA", nota: "Se cotiza con 3 proveedores" },
+    { estatus: "OC_GENERADA", nota: "Orden de compra emitida al proveedor ganador" },
+    { estatus: "ENTREGADA", nota: "Material entregado en obra / almacén" },
+  ];
+  const fechaAhora = new Date().toISOString().slice(0, 16).replace("T", " ");
+  const anio = new Date().getFullYear();
   const filas =
     muestra.length > 0
-      ? muestra.map((s, i) =>
-          [
+      ? muestra.map((s, i) => {
+          const paso = secuencia[i % secuencia.length];
+          return [
             "1",
             textoCsv(s.folioWeb),
-            textoCsv(s.folioSistemaLocal || `SOL-${new Date().getFullYear()}-${String(i + 1).padStart(4, "0")}`),
-            textoCsv("EN_COMPARATIVA"),
-            textoCsv(new Date().toISOString().slice(0, 16).replace("T", " ")),
-            textoCsv("Se cotiza con 3 proveedores"),
-          ].join(",")
-        )
+            textoCsv(s.folioSistemaLocal || `SOL-${anio}-${String(i + 1).padStart(4, "0")}`),
+            textoCsv(paso.estatus),
+            textoCsv(fechaAhora),
+            textoCsv(paso.nota),
+          ].join(",");
+        })
       : [
-          '1,"WEB-2026-00001","SOL-2026-0042","EN_COMPARATIVA","2026-10-30 10:15","Se cotiza con 3 proveedores"',
+          `1,"WEB-${anio}-00001","SOL-${anio}-0001","IMPORTADA","${fechaAhora}","Importada en sistema local con folio SOL"`,
+          `1,"WEB-${anio}-00002","SOL-${anio}-0002","EN_COMPARATIVA","${fechaAhora}","Se cotiza con 3 proveedores"`,
+          `1,"WEB-${anio}-00003","SOL-${anio}-0003","OC_GENERADA","${fechaAhora}","Orden de compra emitida"`,
+          `1,"WEB-${anio}-00004","SOL-${anio}-0004","ENTREGADA","${fechaAhora}","Material entregado"`,
         ];
   return "\uFEFF" + [COLUMNAS_RETORNO_V1.join(","), ...filas].join("\r\n") + "\r\n";
 }

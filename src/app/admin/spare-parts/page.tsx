@@ -14,7 +14,7 @@ export default function SparePartsPage() {
           <div>
             <CardTitle>Control Integral de Almacén e Inventario</CardTitle>
             <CardDescription>
-              Existencias, ubicaciones, permisos por rol, Vales de Salida con QR, Kardex inmutable y Catálogos/Matriz unificados.
+              Existencias físicas (MAT/HER/EQP/ACT), Kardex inmutable con Vales PDF/QR y Ubicaciones / Racks (11 UBI) con etiquetas Code 128.
             </CardDescription>
           </div>
         </div>

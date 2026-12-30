@@ -50,6 +50,7 @@ import { ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, setDoc, runTransaction } from "firebase/firestore";
 import { db, auth, getUserCreationAuth } from "@/lib/firebase";
+import { intentarReservarCodigoCorporativo } from "@/lib/codificacion-corporativa";
 import { useAuth } from "@/hooks/use-auth";
 import { errorEmitter } from "@/lib/error-emitter";
 import { FirestorePermissionError } from "@/lib/errors";
@@ -88,6 +89,9 @@ type UserProfile = {
     permissions: { [key: string]: boolean };
     createdAt: any;
     userCode: string;
+    codigoCorporativo?: string;
+    claveNumerica?: string;
+    empresa?: "LBF" | "CLF";
     quoteCounter: number;
     purchaseOrderCounter: number;
 };
@@ -189,6 +193,7 @@ export default function UsersPage() {
             const userDocRef = doc(db, "users", newUser.uid);
 
             try {
+                const codCorp = await intentarReservarCodigoCorporativo(db, "PER", { empresa: "LBF" });
                 await runTransaction(db, async (transaction) => {
                     const counterDoc = await transaction.get(userCounterRef);
                     let newUserCodeNumber = 1;
@@ -210,6 +215,13 @@ export default function UsersPage() {
                         permissions: finalPermissions,
                         createdAt: serverTimestamp(),
                         userCode: userCode,
+                        ...(codCorp
+                            ? {
+                                  codigoCorporativo: codCorp.codigoCorporativo,
+                                  claveNumerica: codCorp.claveNumerica,
+                                  empresa: codCorp.empresa,
+                              }
+                            : {}),
                         quoteCounter: 0,
                         purchaseOrderCounter: 0
                     };
@@ -259,7 +271,22 @@ export default function UsersPage() {
             </span>
           )
         },
-        { accessorKey: "userCode", header: "Código" },
+        {
+          accessorKey: "userCode",
+          header: "Código",
+          cell: ({ row }) => (
+            <div className="space-y-0.5">
+              <span className="font-mono text-xs font-medium">{row.original.userCode || "—"}</span>
+              {row.original.codigoCorporativo && (
+                <div>
+                  <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0 border-indigo-300 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300">
+                    {row.original.codigoCorporativo}
+                  </Badge>
+                </div>
+              )}
+            </div>
+          ),
+        },
         { id: "actions",
           cell: ({ row }) => (
               <DropdownMenu>
@@ -622,6 +649,10 @@ function UserFormDialog({ isOpen, onOpenChange, onSave, user }: UserFormDialogPr
                                             { id: 'quotes', label: 'Cotizaciones' },
                                             { id: 'clients', label: 'Clientes' },
                                             { id: 'suppliers', label: 'Proveedores' },
+                                            { id: 'purchase_orders', label: 'Órdenes de Compra' },
+                                            { id: 'flotilla', label: 'Flotilla' },
+                                            { id: 'contratos', label: 'Contratos' },
+                                            { id: 'comprobantes', label: 'Comprobantes XML' },
                                             { id: 'services', label: 'Servicios' },
                                             { id: 'calendar', label: 'Calendario' },
                                             { id: 'reports', label: 'Reportes' },
@@ -753,7 +784,7 @@ function UserFormDialog({ isOpen, onOpenChange, onSave, user }: UserFormDialogPr
                                                                     <div className="flex items-center space-x-2">
                                                                         <RadioGroupItem value="encargado" id="pr-encargado" className="h-4 w-4" />
                                                                         <label htmlFor="pr-encargado" className="cursor-pointer font-medium text-foreground">
-                                                                            Encargado de Compras <span className="text-muted-foreground font-normal">(Ver todas las solicitudes en Compras, normalizar PRD, exportar CSV/PDF, cotizar, autorizar y administrar Catálogos/Matriz en Almacén)</span>
+                                                                            Encargado de Compras <span className="text-muted-foreground font-normal">(Bandeja de Compras, Aprobaciones, Comparativas, Órdenes de Compra, Comprobantes XML, Proveedores, Contratos, Flotilla y Catálogos/Reglas)</span>
                                                                         </label>
                                                                     </div>
                                                                     <div className="flex items-center space-x-2">

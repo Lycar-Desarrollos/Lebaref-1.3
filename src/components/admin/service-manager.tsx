@@ -58,6 +58,8 @@ import { ColumnDef, flexRender, getCoreRowModel, useReactTable, getPaginationRow
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { Badge } from "@/components/ui/badge";
+import { intentarReservarCodigoCorporativo } from "@/lib/codificacion-corporativa";
 import { useAuth } from "@/hooks/use-auth";
 import { errorEmitter } from "@/lib/error-emitter";
 import { FirestorePermissionError } from "@/lib/errors";
@@ -71,7 +73,11 @@ const serviceSchema = z.object({
   serviceType: z.enum(["correctivo", "preventivo", "instalacion"], { required_error: "Debe seleccionar un tipo de servicio." }),
 });
 
-export type Service = z.infer<typeof serviceSchema>;
+export type Service = z.infer<typeof serviceSchema> & {
+  codigoCorporativo?: string;
+  claveNumerica?: string;
+  empresa?: "LBF" | "CLF";
+};
 
 
 export function ServiceManager() {
@@ -116,7 +122,17 @@ export function ServiceManager() {
             toast({ title: "Servicio Actualizado", description: `El servicio "${data.title}" fue actualizado.` });
         } else {
             // Create
-            await addDoc(collection(db, "services"), data);
+            const codCorp = await intentarReservarCodigoCorporativo(db, "SRV", { empresa: "LBF" });
+            await addDoc(collection(db, "services"), {
+              ...data,
+              ...(codCorp
+                ? {
+                    codigoCorporativo: codCorp.codigoCorporativo,
+                    claveNumerica: codCorp.claveNumerica,
+                    empresa: codCorp.empresa,
+                  }
+                : {}),
+            });
             toast({ title: "Servicio Creado", description: `El servicio "${data.title}" ha sido añadido.` });
         }
         setIsFormOpen(false);
@@ -148,7 +164,20 @@ export function ServiceManager() {
   const columns: ColumnDef<Service>[] = useMemo(() => [
       { accessorKey: "title", header: "Título" },
       { accessorKey: "serviceType", header: "Tipo" },
-      { accessorKey: "sku", header: "SKU" },
+      {
+        accessorKey: "sku",
+        header: "SKU / Código",
+        cell: ({ row }) => (
+          <div className="space-y-0.5">
+            <span className="font-mono text-xs block">{row.original.sku || "—"}</span>
+            {row.original.codigoCorporativo && (
+              <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0 border-indigo-300 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300">
+                {row.original.codigoCorporativo}
+              </Badge>
+            )}
+          </div>
+        ),
+      },
       { accessorKey: "price", header: "Precio", cell: ({ row }) => `$${parseFloat(row.original.price as any).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` },
       { id: "actions",
         cell: ({ row }) => (

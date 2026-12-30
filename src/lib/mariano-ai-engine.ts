@@ -9,6 +9,11 @@
 import { QUE_SIGUE, type Estatus } from "./solicitudes-tipos";
 import { compareLebarefFolios, parseLebarefFolio } from "./folio-utils";
 import {
+  CATALOGO_ESTANDAR_V01,
+  REGLAS_GOBERNANZA_V01,
+  VERSION_ESTANDAR_CODIFICACION,
+} from "./codificacion-corporativa";
+import {
   extractDateRangeFromSpanish,
   fuzzyTokenMatch,
   getRequiredDomainsForMessage,
@@ -139,15 +144,19 @@ export interface MarianoWorkOrderRecord {
 
 export interface MarianoSolicitudRecord {
   folioWeb: string;
+  folioSistemaLocal?: string;
   solicitanteUid?: string;
   area?: string;
   proyecto: string;
   estatus: string;
   urgencia?: string;
+  modalidad?: string;
+  fechaRequerida?: string;
   autorizacionNivel?: string;
   motivoRechazo?: string;
   solicitanteNombre?: string;
   partidasCount?: number;
+  sinPrdCount?: number;
 }
 
 export interface MarianoInventoryItem {
@@ -234,6 +243,69 @@ export interface MarianoDataSnapshot {
   clients?: MarianoClientRecord[];
   suppliers?: MarianoSupplierRecord[];
   usersDirectory?: MarianoDirectoryUser[];
+  flotilla?: {
+    total: number;
+    activas: number;
+    tallerOTramite: number;
+    gastoTotal: number;
+    alertas: Array<{
+      codigo: string;
+      economico: string;
+      placas: string;
+      label: string;
+      severidad: "critica" | "proxima";
+      detalle: string;
+    }>;
+    unidades: Array<{
+      codigoCorporativo?: string;
+      claveNumerica?: string;
+      economico: string;
+      placas: string;
+      marcaModelo: string;
+      estatus: string;
+      kilometraje: number;
+      responsable?: string;
+    }>;
+  };
+  comprobantes?: {
+    total: number;
+    pendientes: number;
+    pendientesMonto: number;
+    validados: number;
+    validadosMonto: number;
+    pagados: number;
+    pagadosMonto: number;
+    ppdCount: number;
+    alertasCount: number;
+    recientes: Array<{
+      codigoCorporativo?: string;
+      folio: string;
+      proveedor: string;
+      total: number;
+      estatus: string;
+      metodoPago?: string;
+      fechaVencimiento?: string;
+    }>;
+  };
+  contratos?: {
+    total: number;
+    vigentes: number;
+    porVencer: number;
+    vencidos: number;
+    montoTotal: number;
+    lista: Array<{
+      codigoCorporativo: string;
+      empresa: string;
+      titulo: string;
+      contraparte: string;
+      tipo: string;
+      monto: number;
+      moneda: string;
+      fechaFin: string;
+      estatusEfectivo: string;
+      diasRestantes: number | null;
+    }>;
+  };
 }
 
 export interface EngineResult {
@@ -567,6 +639,21 @@ export function sanitizeSnapshotZeroTrust(
     clean.usersDirectory = raw.usersDirectory.slice(0, 50);
   }
 
+  // 11. Flotilla Vehicular (admin, encargado de compras o permiso flotilla)
+  if (raw.flotilla && cap.hasFlotilla) {
+    clean.flotilla = raw.flotilla;
+  }
+
+  // 12. Registro de Comprobantes XML CFDI (admin o encargado de compras)
+  if (raw.comprobantes && cap.hasComprobantes) {
+    clean.comprobantes = raw.comprobantes;
+  }
+
+  // 13. Contratos Corporativos 16 CTR (admin, encargado de compras, director/dirección o permiso contratos)
+  if (raw.contratos && cap.hasContratos) {
+    clean.contratos = raw.contratos;
+  }
+
   return clean;
 }
 
@@ -669,7 +756,7 @@ export function redactConfidentialOutput(text: string): string {
 
 // ─── Memoria Conversacional: Resolución de Entidad Activa ────────────────────
 
-const FOLIO_RE = /\b(?:C|OT|OC)\d{2}-(?:\d{6}-)?\d+|\bWEB-\d{4}-\d+|\bLEV-(?:\d{4}-)?\d+/i;
+const FOLIO_RE = /\b(?:C|OT|OC)\d{2}-(?:\d{6}-)?\d+|\b(?:WEB|SOL)-\d{4}-\d+|\bLEV-(?:\d{4}-)?\d+/i;
 
 function extractFolio(text: string): string | null {
   const m = String(text || "").toUpperCase().match(FOLIO_RE);
@@ -736,7 +823,11 @@ export function resolveActiveEntity(
     }
 
     const matchedSolicitud =
-      data.solicitudes?.recientes.find((s) => s.folioWeb.toUpperCase() === upper) || null;
+      data.solicitudes?.recientes.find(
+        (s) =>
+          s.folioWeb.toUpperCase() === upper ||
+          (s.folioSistemaLocal || "").toUpperCase() === upper
+      ) || null;
     if (matchedSolicitud) {
       return {
         activeEntity: {
@@ -1555,30 +1646,42 @@ export function runMarianoDeterministicEngine(params: {
     return {
       handled: true,
       reply: [
-        `Encontré la solicitud **${matchedSolicitud.folioWeb}**:`,
+        `Encontré la solicitud **${matchedSolicitud.folioWeb}**${
+          matchedSolicitud.folioSistemaLocal ? ` (Local: **${matchedSolicitud.folioSistemaLocal}**)` : ""
+        }:`,
+        matchedSolicitud.modalidad === "COTIZACION"
+          ? `• **Carril:** Morado · Solo Presupuesto`
+          : null,
         `• **Proyecto:** ${matchedSolicitud.proyecto || "General"}`,
         matchedSolicitud.area ? `• **Área:** ${matchedSolicitud.area}` : null,
         `• **Estatus:** ${matchedSolicitud.estatus}`,
+        matchedSolicitud.fechaRequerida
+          ? `• **Fecha requerida:** ${matchedSolicitud.fechaRequerida}`
+          : null,
         matchedSolicitud.urgencia ? `• **Prioridad:** ${matchedSolicitud.urgencia}` : null,
         matchedSolicitud.solicitanteNombre
           ? `• **Solicitante:** ${matchedSolicitud.solicitanteNombre}`
           : null,
         typeof matchedSolicitud.partidasCount === "number"
-          ? `• **Partidas:** ${matchedSolicitud.partidasCount}`
+          ? `• **Partidas:** ${matchedSolicitud.partidasCount}${
+              (matchedSolicitud.sinPrdCount ?? 0) > 0
+                ? ` (**${matchedSolicitud.sinPrdCount} sin PRD**)`
+                : " (PRD completo)"
+            }`
           : null,
         matchedSolicitud.motivoRechazo
-          ? `• **Motivo de rechazo:** ${matchedSolicitud.motivoRechazo}`
+          ? `• **Motivo / devolución:** ${matchedSolicitud.motivoRechazo}`
           : null,
         nextStep ? `\n**¿Qué sigue?** ${nextStep}` : null,
       ]
         .filter(Boolean)
         .join("\n"),
       actions: [
-        { label: "Ver en Compras", href: "/admin/solicitudes-compra", variant: "primary" },
+        { label: "Ver en Compras", href: "/admin/solicitudes-compra?tab=todas", variant: "primary" },
       ],
       activeEntity,
       memory: makeMem(activeEntity),
-      followUpPrompts: ["Material listo en almacén", "Resumen de mi día"],
+      followUpPrompts: ["Tablero Kanban de compras", "¿Qué solicitudes están vencidas?"],
     };
   }
 
@@ -1856,8 +1959,198 @@ export function runMarianoDeterministicEngine(params: {
     }
   }
 
+  // ── 9b. Estándar Corporativo de Codificación v0.1 ($0, 0 lecturas) ─────────
+  if (
+    matchesAny(norm, ["estandar", "codificacion", "code 128", "code128", "16 familias", "clave numerica", "nomenclatura"])
+  ) {
+    return {
+      handled: true,
+      reply: [
+        `**Estándar Corporativo de Identificación y Codificación v${VERSION_ESTANDAR_CODIFICACION} (LEBAREF / CLF):**`,
+        "",
+        `Catálogo oficial de **${CATALOGO_ESTANDAR_V01.length}/16 familias activas** (con convivencia \`13 SOL\` / \`14 COT\` sin renumerar históricos):`,
+        ...CATALOGO_ESTANDAR_V01.map(
+          (f) => `• \`${f.clave} ${f.prefijo}\` — ${f.nombre}: ej. \`${f.ejemplo}\` · numérica \`${f.ejemploNumerico}\``
+        ),
+        "",
+        "**Reglas clave de gobernanza:**",
+        ...REGLAS_GOBERNANZA_V01.slice(0, 4).map((r) => `• ${r}`),
+      ].join("\n"),
+      actions: [
+        { label: "Ver Catálogo Maestro v0.1", href: "/admin/catalogos?tab=estandar", variant: "primary" },
+      ],
+      activeEntity,
+      memory: makeMem(activeEntity),
+      followUpPrompts: ["Resumen de contratos vigentes", "Alertas de flotilla", "Comprobantes XML pendientes"],
+    };
+  }
+
+  // ── 9c. Flotilla Vehicular (Zero-Trust) ────────────────────────────────────
+  if (
+    matchesAny(norm, ["flotilla", "vehicul", "camioneta", "placa", "eco-", "veh-", "poliza", "seguro vehicular", "verificacion", "kilometraje", "bitacora vehicular"]) ||
+    /\b02\d{5}\b/.test(norm)
+  ) {
+    if (!cap.hasFlotilla) {
+      return {
+        handled: true,
+        securityBlocked: true,
+        reply: `🔒 Por seguridad, tu perfil (**${cap.rankLabel}**) no tiene acceso al módulo de **Flotilla Vehicular**.`,
+        actions: [],
+        activeEntity,
+        memory: makeMem(activeEntity),
+        followUpPrompts: ["Resumen de mi día"],
+      };
+    }
+    const fl = data.flotilla;
+    if (!fl || fl.total === 0) {
+      return {
+        handled: true,
+        reply: `Aún no hay unidades registradas en **Flotilla Vehicular** (Familia \`02 · VEH\`).`,
+        actions: [{ label: "Abrir Flotilla", href: "/admin/flotilla", variant: "primary" }],
+        activeEntity,
+        memory: makeMem(activeEntity),
+        followUpPrompts: ["Estándar de codificación v0.1"],
+      };
+    }
+    const alertasTxt =
+      fl.alertas.length > 0
+        ? [
+            "",
+            `**Alertas activas (${fl.alertas.length}):**`,
+            ...fl.alertas.slice(0, 6).map(
+              (a) => `• ${a.severidad === "critica" ? "🔴" : "🟡"} **${a.codigo || a.economico}** (${a.placas}) — ${a.label}: ${a.detalle}`
+            ),
+          ]
+        : ["", "✅ Todas las unidades están al día (sin alertas ≤30d ni servicio km pendiente)."];
+    return {
+      handled: true,
+      reply: [
+        `**Flotilla Vehicular (${cap.rankLabel}):**`,
+        `• **Total unidades:** ${fl.total} (${fl.activas} activas · ${fl.tallerOTramite} en taller/trámite)`,
+        `• **Gasto acumulado:** ${fmtMxn(fl.gastoTotal)}`,
+        ...alertasTxt,
+      ].join("\n"),
+      actions: [{ label: "Abrir Flotilla Vehicular", href: "/admin/flotilla", variant: "primary" }],
+      activeEntity,
+      memory: makeMem(activeEntity),
+      followUpPrompts: ["Comprobantes XML pendientes", "Estándar de codificación v0.1"],
+    };
+  }
+
+  // ── 9d. Registro de Comprobantes / Bandeja XML CFDI (Zero-Trust) ───────────
+  if (
+    matchesAny(norm, ["comprobante", "bandeja xml", "cfdi", "factura xml", "facturas xml", "facturas de proveedores", "contra recibo", "contrarecibo", "ppd", "doc-lbf", "doc-clf"]) ||
+    /\b12\d{5}\b/.test(norm)
+  ) {
+    if (!cap.hasComprobantes) {
+      return {
+        handled: true,
+        securityBlocked: true,
+        reply: `🔒 Por seguridad, tu perfil (**${cap.rankLabel}**) no tiene acceso a la **Bandeja de Comprobantes XML**.`,
+        actions: [],
+        activeEntity,
+        memory: makeMem(activeEntity),
+        followUpPrompts: ["Resumen de mi día"],
+      };
+    }
+    const cp = data.comprobantes;
+    if (!cp || cp.total === 0) {
+      return {
+        handled: true,
+        reply: `No hay comprobantes registrados todavía en la **Bandeja XML CFDI** (Familia \`12 · DOC\`).`,
+        actions: [{ label: "Abrir Comprobantes XML", href: "/admin/comprobantes", variant: "primary" }],
+        activeEntity,
+        memory: makeMem(activeEntity),
+        followUpPrompts: ["Alertas de flotilla"],
+      };
+    }
+    return {
+      handled: true,
+      reply: [
+        `**Registro de Comprobantes XML (${cap.rankLabel}):**`,
+        `• **Pendientes:** ${cp.pendientes} (${fmtMxn(cp.pendientesMonto)})`,
+        `• **Validados por pagar:** ${cp.validados} (${fmtMxn(cp.validadosMonto)})`,
+        `• **Pagados:** ${cp.pagados} (${fmtMxn(cp.pagadosMonto)})`,
+        `• **PPD (requieren REP):** ${cp.ppdCount} · **Alertas fiscales/vencimiento:** ${cp.alertasCount}`,
+        "",
+        "**Últimos registros:**",
+        ...cp.recientes.slice(0, 5).map(
+          (r) => `• \`${r.codigoCorporativo || r.folio}\` — **${r.proveedor}** (${r.estatus}${r.metodoPago ? ` · ${r.metodoPago}` : ""}) · ${fmtMxn(r.total)}`
+        ),
+      ].join("\n"),
+      actions: [{ label: "Abrir Comprobantes XML", href: "/admin/comprobantes", variant: "primary" }],
+      activeEntity,
+      memory: makeMem(activeEntity),
+      followUpPrompts: ["Resumen de contratos vigentes", "Alertas de flotilla", "Estándar de codificación v0.1"],
+    };
+  }
+
+  // ── 9e. Contratos Corporativos 16 CTR (Zero-Trust) ─────────────────────────
+  if (
+    matchesAny(norm, ["contrato", "contratos", "ctr-lbf", "ctr-clf", "convenio", "arrendamiento", "vigencia de contrato"]) ||
+    /\b16\d{5}\b/.test(norm)
+  ) {
+    if (!cap.hasContratos) {
+      return {
+        handled: true,
+        securityBlocked: true,
+        reply: `🔒 Por seguridad, tu perfil (**${cap.rankLabel}**) no tiene acceso al módulo de **Contratos Corporativos (16 CTR)**.`,
+        actions: [],
+        activeEntity,
+        memory: makeMem(activeEntity),
+        followUpPrompts: ["Resumen de mi día"],
+      };
+    }
+    const ct = data.contratos;
+    if (!ct || ct.total === 0) {
+      return {
+        handled: true,
+        reply: `No hay contratos registrados todavía en el módulo de **Contratos Corporativos** (Familia \`16 · CTR\`).`,
+        actions: [{ label: "Abrir Contratos", href: "/admin/contratos", variant: "primary" }],
+        activeEntity,
+        memory: makeMem(activeEntity),
+        followUpPrompts: ["Alertas de flotilla", "Estándar de codificación v0.1"],
+      };
+    }
+    return {
+      handled: true,
+      reply: [
+        `**Contratos Corporativos — 16 CTR (${cap.rankLabel}):**`,
+        `• **Total:** ${ct.total} contratos · **Vigentes:** ${ct.vigentes} · **Por vencer (≤30d):** ${ct.porVencer} · **Vencidos:** ${ct.vencidos}`,
+        `• **Monto total contratado:** ${fmtMxn(ct.montoTotal)}`,
+        "",
+        "**Expedientes:**",
+        ...ct.lista.slice(0, 6).map(
+          (c) =>
+            `• \`${c.codigoCorporativo}\` (${c.empresa}) — **${c.titulo}** · ${c.contraparte} · ${c.estatusEfectivo}${
+              c.diasRestantes !== null ? ` (${c.diasRestantes}d)` : ""
+            } · ${fmtMxn(c.monto)} ${c.moneda}`
+        ),
+      ].join("\n"),
+      actions: [{ label: "Abrir Contratos (16 CTR)", href: "/admin/contratos", variant: "primary" }],
+      activeEntity,
+      memory: makeMem(activeEntity),
+      followUpPrompts: ["Alertas de flotilla", "Comprobantes XML pendientes"],
+    };
+  }
+
   // ── 10. Cotizaciones POR ATENDER (15d Enviada / 30d Borrador) ──────────────
-  if (parsed.wantsPorAtender) {
+  const isComprasOverdueQuery = matchesAny(norm, [
+    "compra",
+    "solicitu",
+    "kanban",
+    "tablero",
+    "prd",
+    "carril morado",
+    "sol-",
+    "flotilla",
+    "vehicul",
+    "comprobante",
+    "cfdi",
+    "contrato",
+    "ctr-",
+  ]);
+  if (parsed.wantsPorAtender && !isComprasOverdueQuery) {
     if (!data.quotes) {
       return {
         handled: true,
@@ -2085,9 +2378,142 @@ export function runMarianoDeterministicEngine(params: {
     };
   }
 
-  // ── 15. Compras / Solicitudes (con aislamiento real de Jefe de Área) ───────
-  if (matchesAny(norm, ["compra", "solicitu", "soli ", "aprobar", "autoriz", "material listo"])) {
+  // ── 15. Compras / Solicitudes / Kanban / Vencidas / PRD / Carril Morado ────
+  if (
+    matchesAny(norm, [
+      "compra",
+      "solicitu",
+      "soli ",
+      "aprobar",
+      "autoriz",
+      "material listo",
+      "kanban",
+      "tablero",
+      "estacion",
+      "embudo",
+      "vencid",
+      "atrasad",
+      "retrasad",
+      "prd",
+      "presupuesto",
+      "carril morado",
+      "en espera",
+    ])
+  ) {
     const s = data.solicitudes;
+    const allSol = s?.recientes || [];
+    const closedSet = new Set(["ENTREGADA", "CANCELADA", "RECHAZADA"]);
+    const openSol = allSol.filter((r) => !closedSet.has(r.estatus));
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const daysOverdue = (r: MarianoSolicitudRecord): number => {
+      if (closedSet.has(r.estatus) || !r.fechaRequerida || !/^\d{4}-\d{2}-\d{2}$/.test(r.fechaRequerida)) return 0;
+      if (r.fechaRequerida >= todayIso) return 0;
+      const [ry, rm, rd] = r.fechaRequerida.split("-").map(Number);
+      const [ty, tm, td] = todayIso.split("-").map(Number);
+      return Math.max(1, Math.floor((Date.UTC(ty, tm - 1, td) - Date.UTC(ry, rm - 1, rd)) / 86_400_000));
+    };
+
+    const comprasUrl = cap.canApprovePurchases
+      ? "/admin/solicitudes-compra?tab=todas"
+      : "/admin/solicitudes-compra";
+
+    // 15a. Solicitudes vencidas
+    if (matchesAny(norm, ["vencid", "atrasad", "retrasad"])) {
+      const overdue = openSol
+        .map((r) => ({ r, dias: daysOverdue(r) }))
+        .filter((x) => x.dias > 0)
+        .sort((a, b) => b.dias - a.dias);
+      return {
+        handled: true,
+        reply: overdue.length
+          ? [
+              `**Solicitudes vencidas (${cap.rankLabel}):** **${overdue.length}** abierta(s) con fecha requerida pasada:`,
+              ...overdue.slice(0, 6).map(
+                ({ r, dias }) =>
+                  `• **${r.folioSistemaLocal || r.folioWeb}** — ${r.proyecto} (${r.estatus}) · **Vencida ${dias}d** (req. ${r.fechaRequerida})`
+              ),
+            ].join("\n")
+          : `¡Al día! No tienes solicitudes vencidas en **${cap.rankLabel}**.`,
+        actions: [{ label: "Abrir Kanban de Compras", href: comprasUrl, variant: "primary" }],
+        activeEntity,
+        memory: makeMem(activeEntity, "solicitudes", overdue.slice(0, 25).map((x) => x.r.folioWeb)),
+        followUpPrompts: ["Tablero Kanban de compras", "Solicitudes sin código PRD"],
+      };
+    }
+
+    // 15b. Partidas sin código PRD
+    if (matchesAny(norm, ["prd", "normaliz"])) {
+      const sinPrd = openSol.filter((r) => (r.sinPrdCount ?? 0) > 0);
+      return {
+        handled: true,
+        reply: sinPrd.length
+          ? [
+              `**Solicitudes con partidas sin código PRD (${cap.rankLabel}):** **${sinPrd.length}** abierta(s):`,
+              ...sinPrd.slice(0, 6).map(
+                (r) =>
+                  `• **${r.folioSistemaLocal || r.folioWeb}** — ${r.proyecto} (${r.estatus}) · **${r.sinPrdCount} sin PRD**`
+              ),
+            ].join("\n")
+          : `Todas las solicitudes abiertas tienen sus códigos **PRD** completos.`,
+        actions: [{ label: "Abrir Kanban de Compras", href: comprasUrl, variant: "primary" }],
+        activeEntity,
+        memory: makeMem(activeEntity, "solicitudes", sinPrd.slice(0, 25).map((r) => r.folioWeb)),
+        followUpPrompts: ["Tablero Kanban de compras", "¿Qué solicitudes están vencidas?"],
+      };
+    }
+
+    // 15c. Carril Morado / Solo Presupuesto
+    if (matchesAny(norm, ["presupuesto", "carril morado", "en espera"])) {
+      const espera = openSol.filter((r) => r.modalidad === "COTIZACION");
+      return {
+        handled: true,
+        reply: espera.length
+          ? [
+              `**Carril Morado · Solo Presupuesto (${cap.rankLabel}):** **${espera.length}** solicitud(es) separadas del tablero operativo:`,
+              ...espera.slice(0, 6).map(
+                (r) => `• **${r.folioSistemaLocal || r.folioWeb}** — ${r.proyecto} (${r.estatus})`
+              ),
+            ].join("\n")
+          : `No hay solicitudes de **Solo Presupuesto** en el Carril Morado ahora.`,
+        actions: [{ label: "Abrir Kanban de Compras", href: comprasUrl, variant: "primary" }],
+        activeEntity,
+        memory: makeMem(activeEntity, "solicitudes", espera.slice(0, 25).map((r) => r.folioWeb)),
+        followUpPrompts: ["Tablero Kanban de compras", "¿Qué tengo por aprobar hoy?"],
+      };
+    }
+
+    // 15d. Resumen del Tablero Kanban de 6 estaciones
+    if (matchesAny(norm, ["kanban", "tablero", "estacion", "embudo"])) {
+      const comprasActivas = openSol.filter((r) => r.modalidad !== "COTIZACION");
+      const esperaCount = openSol.filter((r) => r.modalidad === "COTIZACION").length;
+      const c1 = comprasActivas.filter((r) => r.estatus === "BORRADOR" || r.estatus === "ENVIADA").length;
+      const c3 = comprasActivas.filter((r) => ["APROBADA", "EXPORTADA", "IMPORTADA", "EN_COMPARATIVA"].includes(r.estatus)).length;
+      const c4 = comprasActivas.filter((r) => r.estatus === "EN_AUTORIZACION").length;
+      const c5 = comprasActivas.filter((r) => ["AUTORIZADA", "OC_PARCIAL", "OC_GENERADA"].includes(r.estatus)).length;
+      const c6 = comprasActivas.filter((r) => r.estatus === "LISTO_ALMACEN").length;
+      const vencidasCount = openSol.filter((r) => daysOverdue(r) > 0).length;
+      const sinPrdCount = openSol.filter((r) => (r.sinPrdCount ?? 0) > 0).length;
+      return {
+        handled: true,
+        reply: [
+          `**Tablero Kanban de Compras (${cap.rankLabel}):**`,
+          `• **1. Solicitud (Borrador / Por aprobar):** ${c1}`,
+          `• **2. Revisión Stock:** auto-salto activo en pantalla según inventario real`,
+          `• **3. Cotizando (Aprobada / Exportada / Comparativa):** ${c3}`,
+          `• **4. Por autorizar:** ${c4}`,
+          `• **5. Pago / OC:** ${c5}`,
+          `• **6. Recolección / Flete (Listo en Almacén):** ${c6}`,
+          `• **Carril Morado (Solo Presupuesto):** ${esperaCount}`,
+          "",
+          `⚠️ **Alertas:** ${vencidasCount} vencida(s) · ${sinPrdCount} con partidas sin PRD`,
+        ].join("\n"),
+        actions: [{ label: "Abrir Kanban de Compras", href: comprasUrl, variant: "primary" }],
+        activeEntity,
+        memory: makeMem(activeEntity, "solicitudes", comprasActivas.slice(0, 25).map((r) => r.folioWeb)),
+        followUpPrompts: ["¿Qué solicitudes están vencidas?", "Solicitudes sin código PRD", "¿Qué tengo por aprobar hoy?"],
+      };
+    }
+
     const asksApprove = matchesAny(norm, ["aprobar", "autoriz", "pendiente"]);
     const toShow =
       asksApprove && cap.canApprovePurchases && s
@@ -2123,7 +2549,7 @@ export function runMarianoDeterministicEngine(params: {
       ],
       activeEntity,
       memory: makeMem(activeEntity, "solicitudes", toShow.slice(0, 25).map((r) => r.folioWeb)),
-      followUpPrompts: ["Material listo en almacén", "Resumen de mi día"],
+      followUpPrompts: ["Tablero Kanban de compras", "¿Qué solicitudes están vencidas?"],
     };
   }
 

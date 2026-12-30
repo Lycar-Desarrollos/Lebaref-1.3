@@ -121,7 +121,17 @@ import {
   type MovementType,
 } from "@/lib/inventory-utils";
 import { uploadCompressedPhotoToStorage } from "@/lib/image-utils";
-import { CatalogosYMatrizIntegrado } from "@/components/admin/purchase-request-manager";
+import { UbicacionesManager } from "@/components/admin/ubicaciones-manager";
+import { Code128Barcode } from "@/components/ui/code128-barcode";
+import {
+  dibujarCode128EnPdf,
+  inferirPrefijoAlmacen,
+  reservarSiguienteCodigoCorporativo,
+  type EmpresaCorporativa,
+} from "@/lib/codificacion-corporativa";
+import jsPDF from "jspdf";
+import { LOGO_BASE64 } from "@/lib/logo-base64";
+import { Barcode } from "lucide-react";
 
 // ─── Schema (100% compatible con documentos spare_parts existentes) ──────────
 const sparePartSchema = z.object({
@@ -149,6 +159,10 @@ const sparePartSchema = z.object({
   supplierName: z.string().optional().default(""),
   status: z.enum(["Activo", "Bajo Pedido", "Descontinuado"]).optional().default("Activo"),
   photoUrl: z.string().optional().default(""),
+  codigoCorporativo: z.string().optional().default(""),
+  claveNumerica: z.string().optional().default(""),
+  prefijoCorporativo: z.enum(["MAT", "HER", "EQP", "ACT"]).optional().default("MAT"),
+  empresa: z.enum(["LBF", "CLF"]).optional().default("LBF"),
 });
 
 export type SparePart = z.infer<typeof sparePartSchema>;
@@ -156,6 +170,8 @@ export type SparePart = z.infer<typeof sparePartSchema>;
 const ITEM_TYPES = [
   "Consumible / Refacción",
   "Herramienta / Equipo (Retornable)",
+  "Equipo Informático / Técnico",
+  "Otro Activo Fijo",
   "EPP / Seguridad",
   "Material de Obra",
   "Insumo / Papelería",
@@ -315,7 +331,7 @@ export function SparePartsManager() {
 
   // Modales y pestañas
   const searchParams = useSearchParams();
-  const [activeTab, setActiveTab] = useState<"inventario" | "kardex" | "catalogos">("inventario");
+  const [activeTab, setActiveTab] = useState<"inventario" | "kardex" | "ubicaciones">("inventario");
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [selectedPart, setSelectedPart] = useState<SparePart | null>(null);
   const [movementModalType, setMovementModalType] = useState<MovementType | null>(null);
@@ -370,20 +386,35 @@ export function SparePartsManager() {
 
   const hasModuleAccess = Boolean(canReadKardex || canManageCatalogsAndMatrix);
 
+  const canManageUbicaciones = Boolean(
+    userData &&
+      (perms.canEditOperational ||
+        userData.role === "admin" ||
+        perms.role === "manager" ||
+        Boolean(userData.permissions?.purchase_requests_encargado) ||
+        Boolean(userData.permissions?.purchase_requests_all))
+  );
+
   useEffect(() => {
     const tabParam = searchParams?.get("tab");
-    if (tabParam === "catalogos" && canManageCatalogsAndMatrix) {
-      setActiveTab("catalogos");
+    if (tabParam === "catalogos") {
+      if (canManageCatalogsAndMatrix) {
+        window.location.replace("/admin/catalogos");
+      } else {
+        setActiveTab("inventario");
+      }
+    } else if (tabParam === "ubicaciones" && canManageUbicaciones) {
+      setActiveTab("ubicaciones");
     } else if (tabParam === "kardex" && canReadKardex) {
       setActiveTab("kardex");
     } else if (tabParam === "inventario") {
       setActiveTab("inventario");
-    } else if (activeTab === "catalogos" && userData && !canManageCatalogsAndMatrix) {
+    } else if (activeTab === "ubicaciones" && userData && !canManageUbicaciones) {
       setActiveTab("inventario");
     } else if (activeTab === "kardex" && userData && !canReadKardex) {
       setActiveTab("inventario");
     }
-  }, [searchParams, canManageCatalogsAndMatrix, canReadKardex, userData, activeTab]);
+  }, [searchParams, canManageCatalogsAndMatrix, canManageUbicaciones, canReadKardex, userData, activeTab]);
 
   // Cargar refacciones
   useEffect(() => {
@@ -471,7 +502,11 @@ export function SparePartsManager() {
         if (selectedPart?.id) {
           // Si es Coordinador (no Manager), proteger costo/precio para que nunca se sobreescriba
           const payload = perms.canCreateOrEditAll
-            ? normalizedData
+            ? {
+                ...normalizedData,
+                ...(selectedPart.codigoCorporativo ? { codigoCorporativo: selectedPart.codigoCorporativo } : {}),
+                ...(selectedPart.claveNumerica ? { claveNumerica: selectedPart.claveNumerica } : {}),
+              }
             : {
                 location: normalizedData.location,
                 warehouse: normalizedData.warehouse,
@@ -494,8 +529,32 @@ export function SparePartsManager() {
             toast({ title: "Sin permiso", description: "Solo el Encargado o Admin puede crear artículos nuevos.", variant: "destructive" });
             return;
           }
-          await addDoc(collection(db, "spare_parts"), normalizedData);
-          toast({ title: "Artículo registrado", description: `"${normalizedData.name}" fue añadido al almacén.` });
+          const prefijo =
+            normalizedData.prefijoCorporativo || inferirPrefijoAlmacen(normalizedData.itemType);
+          const empresa: EmpresaCorporativa = normalizedData.empresa === "CLF" ? "CLF" : "LBF";
+          const maxExist = spareParts.reduce((m, p) => {
+            if ((p.codigoCorporativo || "").startsWith(`${prefijo}-`)) {
+              const match = /(\d+)$/.exec(p.codigoCorporativo || "");
+              if (match) return Math.max(m, parseInt(match[1], 10));
+            }
+            return m;
+          }, 0);
+          const reserva = await reservarSiguienteCodigoCorporativo(db, prefijo, {
+            empresa,
+            minimoExistente: maxExist,
+          });
+          await addDoc(collection(db, "spare_parts"), {
+            ...normalizedData,
+            prefijoCorporativo: prefijo,
+            empresa,
+            codigoCorporativo: reserva.codigoCorporativo,
+            claveNumerica: reserva.claveNumerica,
+            barcode: normalizedData.barcode || reserva.codigoCorporativo,
+          });
+          toast({
+            title: "Artículo registrado",
+            description: `${reserva.codigoCorporativo} (${reserva.claveNumerica}) · "${normalizedData.name}" añadido al almacén.`,
+          });
         }
         setIsFormOpen(false);
         setSelectedPart(null);
@@ -511,8 +570,35 @@ export function SparePartsManager() {
         );
       }
     },
-    [selectedPart, toast, perms.canCreateOrEditAll]
+    [selectedPart, spareParts, toast, perms.canCreateOrEditAll]
   );
+
+  const handleDownloadEtiquetaCode128 = useCallback((p: SparePart) => {
+    const code = p.codigoCorporativo || p.barcode || p.sku;
+    const pdf = new jsPDF({ orientation: "landscape", unit: "mm", format: [100, 50] });
+    try {
+      if (LOGO_BASE64 && LOGO_BASE64.startsWith("data:image")) {
+        pdf.addImage(LOGO_BASE64, "PNG", 4, 3.5, 16, 9, "lebaref_lbl", "FAST");
+      }
+    } catch {
+      // Sin imagen
+    }
+    pdf.setFont("helvetica", "bold").setFontSize(7.5).setTextColor(30, 58, 95);
+    pdf.text(`${p.empresa || "LBF"} · ${p.prefijoCorporativo || inferirPrefijoAlmacen(p.itemType)}`, 96, 6.5, { align: "right" });
+    if (p.claveNumerica) {
+      pdf.setFont("courier", "normal").setFontSize(6.5).setTextColor(71, 85, 105);
+      pdf.text(`CLAVE: ${p.claveNumerica}`, 96, 10.5, { align: "right" });
+    }
+    pdf.setDrawColor(203, 213, 225);
+    pdf.line(4, 13.5, 96, 13.5);
+    pdf.setFont("helvetica", "bold").setFontSize(8.5).setTextColor(15, 23, 42);
+    const titleLines = pdf.splitTextToSize(`${p.name} (${p.brand || ""})`.trim(), 92).slice(0, 2);
+    pdf.text(titleLines, 4, 17.8);
+    pdf.setFont("helvetica", "normal").setFontSize(6.5).setTextColor(71, 85, 105);
+    pdf.text(`Ubicación: ${p.warehouse || "Almacén Central"}${p.location ? ` · ${p.location}` : ""}`, 4, 24.5);
+    dibujarCode128EnPdf(pdf, code, 8, 27, 84, 16, true);
+    pdf.save(`Etiqueta_${code}.pdf`);
+  }, []);
 
   const handleDeletePart = useCallback(
     async (id?: string) => {
@@ -827,12 +913,22 @@ export function SparePartsManager() {
         header: "SKU / Código",
         cell: ({ row }) => (
           <div className="space-y-0.5">
+            {row.original.codigoCorporativo && (
+              <div className="flex items-center gap-1">
+                <span className="font-mono text-[11px] font-bold text-primary whitespace-nowrap">
+                  {row.original.codigoCorporativo}
+                </span>
+                <Badge variant="outline" className="text-[9px] px-1 py-0">
+                  {row.original.empresa || "LBF"}
+                </Badge>
+              </div>
+            )}
             <span className="font-mono text-xs bg-muted px-1.5 py-0.5 rounded block w-fit whitespace-nowrap">
               {row.original.sku}
             </span>
-            {row.original.barcode && (
+            {(row.original.claveNumerica || row.original.barcode) && (
               <span className="font-mono text-[10px] text-muted-foreground block whitespace-nowrap">
-                {row.original.barcode}
+                {[row.original.claveNumerica, row.original.barcode !== row.original.codigoCorporativo ? row.original.barcode : ""].filter(Boolean).join(" · ")}
               </span>
             )}
           </div>
@@ -979,6 +1075,9 @@ export function SparePartsManager() {
                     <SlidersHorizontal className="mr-2 h-4 w-4 text-purple-600" /> Ajuste de Conteo Físico
                   </DropdownMenuItem>
                 )}
+                <DropdownMenuItem onClick={() => handleDownloadEtiquetaCode128(row.original)}>
+                  <Barcode className="mr-2 h-4 w-4 text-indigo-600" /> Etiqueta Code 128 (PDF)
+                </DropdownMenuItem>
                 {perms.canEditOperational && (
                   <>
                     <DropdownMenuSeparator />
@@ -1091,78 +1190,83 @@ export function SparePartsManager() {
   }
 
   return (
-    <div className="space-y-5">
-      {/* Banner de Nivel de Permiso Activo */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-muted/40 px-4 py-2.5 text-xs">
-        <div className="flex items-center gap-2.5">
-          <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
-          <div>
-            <span className="font-semibold text-foreground">Perfil de Almacén: {perms.label}</span>
-            <span className="text-muted-foreground ml-2 hidden sm:inline">— {perms.description}</span>
+    <div className="space-y-4">
+      {/* Barra compacta de perfil + acciones de movimiento (solo en Existencias y Kardex) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <Badge
+          variant="outline"
+          title={perms.description}
+          className="h-7 px-2.5 gap-1.5 text-[11px] font-medium bg-muted/40"
+        >
+          <ShieldCheck className="h-3.5 w-3.5 text-primary shrink-0" />
+          Perfil: {perms.label}
+        </Badge>
+        {activeTab !== "ubicaciones" && (
+          <div className="flex flex-wrap items-center gap-2">
+            {perms.canMoveStock && (
+              <>
+                <Button
+                  size="sm"
+                  className="h-8 text-xs gap-1.5 bg-orange-600 hover:bg-orange-700 text-white"
+                  onClick={() => {
+                    setPreselectedPartId(null);
+                    setMovementModalType("SALIDA");
+                  }}
+                >
+                  <ArrowUpRight className="h-3.5 w-3.5" /> Emitir Vale de Salida
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs gap-1.5 border-emerald-400 text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400"
+                  onClick={() => {
+                    setPreselectedPartId(null);
+                    setMovementModalType("ENTRADA");
+                  }}
+                >
+                  <ArrowDownLeft className="h-3.5 w-3.5" /> Entrada
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs gap-1.5"
+                  onClick={() => {
+                    setPreselectedPartId(null);
+                    setMovementModalType("DEVOLUCION");
+                  }}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> Devolución
+                </Button>
+              </>
+            )}
+            {perms.canAdjustPhysical && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs gap-1.5 border-purple-300 text-purple-700 hover:bg-purple-50 dark:text-purple-400"
+                onClick={() => {
+                  setPreselectedPartId(null);
+                  setMovementModalType("AJUSTE");
+                }}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" /> Ajuste Físico
+              </Button>
+            )}
           </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {perms.canMoveStock && (
-            <>
-              <Button
-                size="sm"
-                className="h-8 text-xs gap-1.5 bg-orange-600 hover:bg-orange-700 text-white"
-                onClick={() => {
-                  setPreselectedPartId(null);
-                  setMovementModalType("SALIDA");
-                }}
-              >
-                <ArrowUpRight className="h-3.5 w-3.5" /> Emitir Vale de Salida
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-8 text-xs gap-1.5 border-emerald-400 text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400"
-                onClick={() => {
-                  setPreselectedPartId(null);
-                  setMovementModalType("ENTRADA");
-                }}
-              >
-                <ArrowDownLeft className="h-3.5 w-3.5" /> Entrada
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-8 text-xs gap-1.5"
-                onClick={() => {
-                  setPreselectedPartId(null);
-                  setMovementModalType("DEVOLUCION");
-                }}
-              >
-                <RotateCcw className="h-3.5 w-3.5" /> Devolución
-              </Button>
-            </>
-          )}
-          {perms.canAdjustPhysical && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 text-xs gap-1.5 border-purple-300 text-purple-700 hover:bg-purple-50 dark:text-purple-400"
-              onClick={() => {
-                setPreselectedPartId(null);
-                setMovementModalType("AJUSTE");
-              }}
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" /> Ajuste Físico
-            </Button>
-          )}
-        </div>
+        )}
       </div>
 
-      {/* KPIs */}
-      <SummaryCards
-        parts={spareParts}
-        movementsCount={movements.length}
-        canViewCosts={perms.canViewCosts}
-        canReadKardex={canReadKardex}
-      />
+      {/* KPIs de existencias (ocultos en Ubicaciones / Racks para no duplicar KPIs) */}
+      {activeTab !== "ubicaciones" && (
+        <SummaryCards
+          parts={spareParts}
+          movementsCount={movements.length}
+          canViewCosts={perms.canViewCosts}
+          canReadKardex={canReadKardex}
+        />
+      )}
 
-      {/* Pestañas: Inventario vs Kardex / Vales */}
+      {/* Pestañas 100% Almacén: Existencias / Kardex / Ubicaciones (11 UBI) */}
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)} className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <TabsList>
@@ -1174,9 +1278,9 @@ export function SparePartsManager() {
                 <History className="h-4 w-4" /> Kardex y Vales de Salida ({movements.length})
               </TabsTrigger>
             )}
-            {canManageCatalogsAndMatrix && (
-              <TabsTrigger value="catalogos" className="gap-1.5">
-                <Settings className="h-4 w-4" /> Catálogos y Matriz
+            {canManageUbicaciones && (
+              <TabsTrigger value="ubicaciones" className="gap-1.5">
+                <MapPin className="h-4 w-4" /> Ubicaciones / Racks (11 UBI)
               </TabsTrigger>
             )}
           </TabsList>
@@ -1437,10 +1541,10 @@ export function SparePartsManager() {
         </TabsContent>
         )}
 
-        {/* TAB 3: CATÁLOGOS Y MATRIZ DE MONTOS (Unificado en Inventarios · Solo Encargado/Admin) */}
-        {canManageCatalogsAndMatrix && (
-          <TabsContent value="catalogos" className="space-y-4">
-            <CatalogosYMatrizIntegrado />
+        {/* TAB 3: UBICACIONES / RACKS (11 UBI — 100% Almacén Físico) */}
+        {canManageUbicaciones && (
+          <TabsContent value="ubicaciones" className="space-y-4">
+            <UbicacionesManager />
           </TabsContent>
         )}
       </Tabs>
@@ -1849,6 +1953,10 @@ function SparePartForm({
               supplierName: part.supplierName ?? "",
               status: part.status ?? "Activo",
               photoUrl: part.photoUrl ?? "",
+              codigoCorporativo: part.codigoCorporativo ?? "",
+              claveNumerica: part.claveNumerica ?? "",
+              prefijoCorporativo: part.prefijoCorporativo ?? inferirPrefijoAlmacen(part.itemType),
+              empresa: part.empresa ?? "LBF",
             }
           : {
               name: "",
@@ -1874,6 +1982,10 @@ function SparePartForm({
               supplierName: "",
               status: "Activo",
               photoUrl: "",
+              codigoCorporativo: "",
+              claveNumerica: "",
+              prefijoCorporativo: "MAT",
+              empresa: "LBF",
             }
       );
     }
@@ -1971,6 +2083,65 @@ function SparePartForm({
                     </Button>
                   )}
                 </div>
+              </div>
+            </div>
+
+            {/* Estándar Corporativo de Identificación (v0.1 · Gerencia de Compras) */}
+            <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/40 dark:bg-indigo-950/20 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-indigo-950 dark:text-indigo-200">
+                    Codificación Corporativa v0.1 (MAT / HER / EQP / ACT)
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {form.watch("codigoCorporativo")
+                      ? `Identidad inmutable: ${form.watch("codigoCorporativo")} · Clave numérica: ${form.watch("claveNumerica") || "—"}`
+                      : "Al guardar se asignará un código corporativo único no reutilizable y su clave numérica de 7 dígitos."}
+                  </p>
+                </div>
+                {(form.watch("codigoCorporativo") || form.watch("sku")) && (
+                  <Code128Barcode value={form.watch("codigoCorporativo") || form.watch("sku") || "MAT-00001"} height={28} />
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <FormField
+                  control={form.control}
+                  name="empresa"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-xs font-semibold">Empresa (atributo independiente)</FormLabel>
+                      <Select onValueChange={field.onChange} value={field.value || "LBF"} disabled={lockFullFields}>
+                        <FormControl>
+                          <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="LBF">LBF — LEBAREF</SelectItem>
+                          <SelectItem value="CLF">CLF</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="prefijoCorporativo"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-xs font-semibold">Familia Corporativa</FormLabel>
+                      <Select onValueChange={field.onChange} value={field.value || "MAT"} disabled={lockFullFields || Boolean(part?.codigoCorporativo)}>
+                        <FormControl>
+                          <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="MAT">05 · MAT — Materiales y artículos</SelectItem>
+                          <SelectItem value="HER">03 · HER — Herramientas</SelectItem>
+                          <SelectItem value="EQP">04 · EQP — Equipos informáticos y técnicos</SelectItem>
+                          <SelectItem value="ACT">06 · ACT — Otros activos fijos</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  )}
+                />
               </div>
             </div>
 

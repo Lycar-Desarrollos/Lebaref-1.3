@@ -1,7 +1,18 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
-import { useSearchParams } from "next/navigation";
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { PdfPreviewDialog } from "@/components/ui/pdf-preview-dialog";
+import {
+  calcularTotalesOferta,
+  generarCuadroComparativoPDFDoc,
+  resumenComparativa,
+} from "@/lib/comparativas-pdf";
+import {
+  ModalCotizacionProveedor,
+  guardarPrefillOrdenCompra,
+  type ProveedorRef,
+} from "@/components/admin/comparativas-modal";
 import { collection, doc, onSnapshot, query, setDoc, updateDoc, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { useAuth } from "@/hooks/use-auth";
@@ -67,7 +78,31 @@ import {
   Camera,
   X,
   MessageCircle,
+  LayoutGrid,
+  List,
+  ChevronDown,
+  ChevronUp,
+  ArrowRight,
+  Scale,
+  Store,
+  ExternalLink,
 } from "lucide-react";
+import {
+  useConfigFerreterias,
+  useBibliotecaFerreterias,
+  memorizarProductoFerreteria,
+  seleccionarTiendasInteligente,
+  type ConfigFerreterias,
+  type ProductoFerreteria,
+} from "@/lib/ferreterias-catalogo";
+import { PanelAdminFerreterias } from "@/components/admin/ferreterias-panel";
+import {
+  ESTACIONES_KANBAN,
+  clasificarEstacionKanban,
+  diasVencidaSolicitud,
+  resumenPrdSolicitud,
+  type StockAlmacenLite,
+} from "@/lib/solicitudes-kanban";
 import * as XLSX from "xlsx";
 import { uploadCompressedPhotoToStorage } from "@/lib/image-utils";
 import {
@@ -94,6 +129,7 @@ import {
   type LugarEntrega,
   type Modalidad,
   type MotivoEscalamiento,
+  type OfertaProveedor,
   type Partida,
   type Perfil,
   type Solicitud,
@@ -134,6 +170,7 @@ import {
   esDireccion,
   exportarLote,
   guardarBorrador,
+  guardarComparativas,
   guardarFamilia,
   guardarPartidas,
   eliminarArea,
@@ -193,26 +230,141 @@ function BuscadorArticulos({
   articulos,
   familias,
   inventario = [],
+  bibliotecaFerreterias = [],
+  configFerreterias,
+  puedeVerPrecio = true,
   alEscoger,
   alEscogerInventario,
+  alEscogerFerreteria,
   alLibre,
   textoLibre = "Agregar como concepto libre",
 }: {
   articulos: Articulo[];
   familias: Familia[];
   inventario?: ArticuloInventarioRef[];
+  bibliotecaFerreterias?: ProductoFerreteria[];
+  configFerreterias?: ConfigFerreterias;
+  puedeVerPrecio?: boolean;
   alEscoger: (a: Articulo) => void;
   alEscogerInventario?: (item: ArticuloInventarioRef) => void;
+  alEscogerFerreteria?: (prod: ProductoFerreteria) => void;
   alLibre?: (texto: string) => void;
   textoLibre?: string;
 }) {
   const [texto, setTexto] = useState("");
   const [abierto, setAbierto] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
 
+  // Consulta en vivo bajo demanda (solo al hacer clic explícito)
+  const [buscandoExt, setBuscandoExt] = useState(false);
+  const [resultadosExt, setResultadosExt] = useState<ProductoFerreteria[] | null>(null);
+  const [extFromCache, setExtFromCache] = useState(false);
+  const [extWarning, setExtWarning] = useState<string | null>(null);
+
+  // Auto-detección de URL HTTPS pegada en el buscador
+  const [extrayendoUrl, setExtrayendoUrl] = useState(false);
+  const [urlExtraido, setUrlExtraido] = useState<ProductoFerreteria | null>(null);
+  const [urlCache, setUrlCache] = useState(false);
+  const [urlError, setUrlError] = useState<string | null>(null);
+  const ultimaUrlConsultadaRef = useRef<string>("");
+
+  const textoTrim = texto.trim();
+  const esUrl = /^https:\/\/\S+/i.test(textoTrim);
   const nombreFamilia = (c: string) => familias.find((f) => f.codigo === c)?.nombre ?? c;
 
+  // Cerrar dropdown únicamente al hacer clic fuera del contenedor
+  useEffect(() => {
+    function onDocMouseDown(e: MouseEvent) {
+      const el = containerRef.current;
+      if (!el) return;
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+      if (path.includes(el) || el.contains(e.target as Node)) return;
+      setAbierto(false);
+    }
+    document.addEventListener("mousedown", onDocMouseDown);
+    return () => document.removeEventListener("mousedown", onDocMouseDown);
+  }, []);
+
+  // Limpiar resultados en vivo cuando cambia el texto
+  useEffect(() => {
+    setResultadosExt(null);
+    setExtWarning(null);
+    setExtFromCache(false);
+    if (!esUrl) {
+      setUrlExtraido(null);
+      setUrlError(null);
+      ultimaUrlConsultadaRef.current = "";
+    }
+  }, [texto, esUrl]);
+
+  // Extraer automáticamente ficha si el usuario pega una URL https:// de producto
+  useEffect(() => {
+    if (!esUrl || !alEscogerFerreteria) return;
+    if (ultimaUrlConsultadaRef.current === textoTrim) return;
+
+    const timer = setTimeout(async () => {
+      ultimaUrlConsultadaRef.current = textoTrim;
+      setExtrayendoUrl(true);
+      setUrlError(null);
+      setUrlExtraido(null);
+      setAbierto(true);
+      try {
+        const res = await fetch("/api/ferreterias/extraer-url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: textoTrim }),
+        });
+        const data = await res.json();
+        if (data.ok && data.item) {
+          setUrlExtraido(data.item as ProductoFerreteria);
+          setUrlCache(Boolean(data.fromCache));
+        } else {
+          setUrlError(data.error || "No se pudo leer esa página de producto.");
+        }
+      } catch (err) {
+        setUrlError(`Error al leer enlace: ${(err as Error).message}`);
+      } finally {
+        setExtrayendoUrl(false);
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [esUrl, textoTrim, alEscogerFerreteria]);
+
+  async function consultarFerreteriasEnVivo() {
+    if (!configFerreterias || !alEscogerFerreteria || textoTrim.length < 2) return;
+    const activas = configFerreterias.ferreterias.filter((f) => f.activa);
+    const tiendasObjetivo = seleccionarTiendasInteligente(textoTrim, activas);
+    if (tiendasObjetivo.length === 0) {
+      setExtWarning("No hay ferreterías en vivo activadas en Administración.");
+      setResultadosExt([]);
+      return;
+    }
+
+    setBuscandoExt(true);
+    setExtWarning(null);
+    setAbierto(true);
+    try {
+      const params = new URLSearchParams({ q: textoTrim, stores: tiendasObjetivo.join(",") });
+      const res = await fetch(`/api/ferreterias/buscar?${params.toString()}`);
+      const data = await res.json();
+      setResultadosExt(Array.isArray(data.items) ? data.items : []);
+      setExtFromCache(Boolean(data.fromCache));
+      if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+        setExtWarning(data.warnings.join(" · "));
+      } else if (!res.ok && data.error) {
+        setExtWarning(data.error);
+      }
+    } catch (err) {
+      setExtWarning(`Error al consultar ferreterías: ${(err as Error).message}`);
+      setResultadosExt([]);
+    } finally {
+      setBuscandoExt(false);
+    }
+  }
+
   const resultadosInventario = useMemo(() => {
-    if (!alEscogerInventario || texto.trim().length < 2) return [];
+    if (!alEscogerInventario || esUrl || textoTrim.length < 2) return [];
     return inventario
       .map((item) => ({
         item,
@@ -225,10 +377,10 @@ function BuscadorArticulos({
       .sort((x, y) => y.puntos - x.puntos || x.item.name.localeCompare(y.item.name, "es"))
       .slice(0, 6)
       .map((r) => r.item);
-  }, [texto, inventario, alEscogerInventario]);
+  }, [texto, textoTrim, esUrl, inventario, alEscogerInventario]);
 
   const resultados = useMemo(() => {
-    if (texto.trim().length < 2) return [];
+    if (esUrl || textoTrim.length < 2) return [];
     return articulos
       .filter((a) => a.activo)
       .map((a) => ({
@@ -243,30 +395,139 @@ function BuscadorArticulos({
       .slice(0, 8)
       .map((r) => r.a);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [texto, articulos, familias]);
+  }, [texto, textoTrim, esUrl, articulos, familias]);
+
+  const resultadosFerreteria = useMemo(() => {
+    if (!alEscogerFerreteria || esUrl || textoTrim.length < 2 || bibliotecaFerreterias.length === 0) return [];
+    return bibliotecaFerreterias
+      .map((p) => ({
+        p,
+        puntos: coincidencia(
+          texto,
+          [p.nombre, p.sku, p.marca, p.ferreteriaNombre, p.especificacion || ""].join(" ")
+        ),
+      }))
+      .filter((r) => r.puntos > 0)
+      .sort((x, y) => y.puntos - x.puntos || (y.p.actualizadoEn ?? 0) - (x.p.actualizadoEn ?? 0))
+      .slice(0, 5)
+      .map((r) => r.p);
+  }, [texto, textoTrim, esUrl, bibliotecaFerreterias, alEscogerFerreteria]);
+
+  const otrasTiendasActivas = useMemo(() => {
+    if (!configFerreterias) return [];
+    return configFerreterias.ferreterias.filter((f) => f.activa && f.tipoConsulta !== "shopify_live").slice(0, 5);
+  }, [configFerreterias]);
+
+  const puedeBuscarEnVivo = Boolean(alEscogerFerreteria && configFerreterias && !esUrl && textoTrim.length >= 2);
 
   const mostrarDropdown =
     abierto &&
-    (resultadosInventario.length > 0 || resultados.length > 0 || (Boolean(alLibre) && texto.trim().length >= 2));
+    (esUrl ||
+      resultadosInventario.length > 0 ||
+      resultados.length > 0 ||
+      resultadosFerreteria.length > 0 ||
+      buscandoExt ||
+      resultadosExt !== null ||
+      puedeBuscarEnVivo ||
+      (Boolean(alLibre) && textoTrim.length >= 2));
+
+  function limpiarYCerrar() {
+    setTexto("");
+    setResultadosExt(null);
+    setExtWarning(null);
+    setUrlExtraido(null);
+    setUrlError(null);
+    ultimaUrlConsultadaRef.current = "";
+    setAbierto(false);
+  }
 
   return (
-    <div className="relative">
+    <div ref={containerRef} className="relative">
       <div className="relative">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
         <Input
-          placeholder="Busca en el Inventario de Almacén o Catálogo por nombre, SKU, marca, código CAT o medida…"
+          placeholder={
+            alEscogerFerreteria
+              ? "Busca en Almacén, Catálogo o Ferreterías — o pega el link de un producto…"
+              : "Busca en el Inventario de Almacén o Catálogo por nombre, SKU, marca, código CAT o medida…"
+          }
           value={texto}
           onChange={(e) => {
             setTexto(e.target.value);
             setAbierto(true);
           }}
           onFocus={() => setAbierto(true)}
-          onBlur={() => setTimeout(() => setAbierto(false), 180)}
           className="pl-9"
         />
       </div>
       {mostrarDropdown && (
-        <ul className="absolute z-30 mt-1 max-h-80 w-full overflow-y-auto rounded-xl border bg-popover text-popover-foreground py-1 shadow-lg">
+        <ul className="absolute z-30 mt-1 max-h-[420px] w-full overflow-y-auto rounded-xl border bg-popover text-popover-foreground py-1 shadow-lg">
+          {/* Bloque 0: Auto-detección de enlace HTTPS de ferretería */}
+          {esUrl && alEscogerFerreteria && (
+            <li className="px-3.5 py-3">
+              {extrayendoUrl ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                  Leyendo ficha del producto…
+                </div>
+              ) : urlError ? (
+                <div className="text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{urlError}</span>
+                </div>
+              ) : urlExtraido ? (
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    alEscogerFerreteria(urlExtraido);
+                    limpiarYCerrar();
+                  }}
+                  className="w-full text-left flex items-center gap-3 rounded-lg border border-primary/30 bg-primary/5 hover:bg-primary/10 p-2.5 transition"
+                >
+                  {urlExtraido.imagenUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={urlExtraido.imagenUrl}
+                      alt={urlExtraido.nombre}
+                      className="h-12 w-12 rounded-md border object-contain bg-white shrink-0"
+                    />
+                  ) : (
+                    <div className="h-12 w-12 rounded-md border bg-muted flex items-center justify-center shrink-0">
+                      <Store className="h-5 w-5 text-muted-foreground" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300">
+                        {urlExtraido.ferreteriaNombre}
+                      </span>
+                      {urlCache && (
+                        <span className="text-[10px] text-emerald-700 dark:text-emerald-400">· En caché</span>
+                      )}
+                      {urlExtraido.disponible === true && (
+                        <span className="text-[10px] text-emerald-700 dark:text-emerald-400">· En stock</span>
+                      )}
+                    </div>
+                    <div className="text-sm font-semibold text-foreground line-clamp-2">{urlExtraido.nombre}</div>
+                    <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-1.5">
+                      {urlExtraido.sku && <span className="font-mono">SKU: {urlExtraido.sku}</span>}
+                      {urlExtraido.marca && <span>· {urlExtraido.marca}</span>}
+                      {puedeVerPrecio && urlExtraido.precioRefSinIva !== null && (
+                        <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                          · Ref. {pesos(urlExtraido.precioRefSinIva)} s/IVA
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <span className="text-xs font-semibold text-primary shrink-0">Agregar →</span>
+                </button>
+              ) : (
+                <div className="text-xs text-muted-foreground">Detectando ficha del enlace…</div>
+              )}
+            </li>
+          )}
+
           {resultadosInventario.length > 0 && alEscogerInventario && (
             <>
               <li className="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-primary bg-muted/50">
@@ -278,8 +539,7 @@ function BuscadorArticulos({
                   onMouseDown={(e) => {
                     e.preventDefault();
                     alEscogerInventario(item);
-                    setTexto("");
-                    setAbierto(false);
+                    limpiarYCerrar();
                   }}
                   className="cursor-pointer px-3.5 py-2 text-sm hover:bg-muted transition-colors flex items-center gap-3"
                 >
@@ -303,6 +563,7 @@ function BuscadorArticulos({
               ))}
             </>
           )}
+
           {resultados.length > 0 && (
             <>
               <li className="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground bg-muted/50 border-t">
@@ -314,8 +575,7 @@ function BuscadorArticulos({
                   onMouseDown={(e) => {
                     e.preventDefault();
                     alEscoger(a);
-                    setTexto("");
-                    setAbierto(false);
+                    limpiarYCerrar();
                   }}
                   className="cursor-pointer px-3.5 py-2 text-sm hover:bg-muted transition-colors"
                 >
@@ -327,19 +587,169 @@ function BuscadorArticulos({
               ))}
             </>
           )}
-          {alLibre && texto.trim().length >= 2 && (
+
+          {/* Bloque 3: Biblioteca local auto-aprendida (0 consultas externas) */}
+          {resultadosFerreteria.length > 0 && alEscogerFerreteria && (
+            <>
+              <li className="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300 bg-sky-50/70 dark:bg-sky-950/30 border-t flex items-center justify-between">
+                <span>Biblioteca de Ferreterías Locales ({resultadosFerreteria.length})</span>
+                <span className="font-normal normal-case tracking-normal text-sky-600/80 dark:text-sky-400">
+                  Instantáneo · 0 consultas
+                </span>
+              </li>
+              {resultadosFerreteria.map((p) => (
+                <li
+                  key={`bib-${p.id}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    alEscogerFerreteria(p);
+                    limpiarYCerrar();
+                  }}
+                  className="cursor-pointer px-3.5 py-2 text-sm hover:bg-muted transition-colors flex items-center gap-3"
+                >
+                  {p.imagenUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={p.imagenUrl} alt={p.nombre} className="h-9 w-9 rounded-md object-contain bg-white border shrink-0" />
+                  ) : (
+                    <div className="h-9 w-9 rounded-md border bg-muted/50 flex items-center justify-center shrink-0">
+                      <Store className="h-4 w-4 text-muted-foreground" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium text-foreground line-clamp-1">{p.nombre}</div>
+                    <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-sky-700 dark:text-sky-300">{p.ferreteriaNombre}</span>
+                      {p.sku && <span className="font-mono">· {p.sku}</span>}
+                      {p.marca && <span>· {p.marca}</span>}
+                      {puedeVerPrecio && p.precioRefSinIva !== null && (
+                        <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                          · {pesos(p.precioRefSinIva)} s/IVA
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </>
+          )}
+
+          {/* Bloque 4: Búsqueda en vivo bajo demanda (inline, sin modal) */}
+          {puedeBuscarEnVivo && alEscogerFerreteria && (
+            <>
+              {buscandoExt ? (
+                <li className="border-t px-3.5 py-3 text-sm text-muted-foreground flex items-center gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                  Consultando ferreterías seleccionadas para «{textoTrim}»…
+                </li>
+              ) : resultadosExt !== null ? (
+                <>
+                  <li className="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 border-t flex items-center justify-between">
+                    <span>Resultados en Ferreterías ({resultadosExt.length})</span>
+                    <span className="font-normal normal-case tracking-normal">
+                      {extFromCache ? "En caché · 0 consultas externas" : "En vivo · guardado 24 h"}
+                    </span>
+                  </li>
+                  {extWarning && (
+                    <li className="px-3.5 py-2 text-xs text-amber-700 dark:text-amber-300 bg-amber-50/40">
+                      {extWarning}
+                    </li>
+                  )}
+                  {resultadosExt.length === 0 ? (
+                    <li className="px-3.5 py-2.5 text-xs text-muted-foreground">
+                      Sin coincidencias directas en las tiendas en vivo para «{textoTrim}».
+                    </li>
+                  ) : (
+                    resultadosExt.map((p) => (
+                      <li
+                        key={`ext-${p.id}`}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          alEscogerFerreteria(p);
+                          limpiarYCerrar();
+                        }}
+                        className="cursor-pointer px-3.5 py-2 text-sm hover:bg-muted transition-colors flex items-center gap-3"
+                      >
+                        {p.imagenUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={p.imagenUrl} alt={p.nombre} className="h-10 w-10 rounded-md object-contain bg-white border shrink-0" />
+                        ) : (
+                          <div className="h-10 w-10 rounded-md border bg-muted/50 flex items-center justify-center shrink-0">
+                            <Store className="h-4 w-4 text-muted-foreground" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-foreground line-clamp-1">{p.nombre}</div>
+                          <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-sky-700 dark:text-sky-300">{p.ferreteriaNombre}</span>
+                            {p.sku && <span className="font-mono">· {p.sku}</span>}
+                            {p.marca && <span>· {p.marca}</span>}
+                            {puedeVerPrecio && p.precioRefSinIva !== null && (
+                              <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                                · {pesos(p.precioRefSinIva)} s/IVA
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <span className="text-xs font-medium text-primary shrink-0">Elegir</span>
+                      </li>
+                    ))
+                  )}
+                  {otrasTiendasActivas.length > 0 && (
+                    <li className="border-t bg-muted/30 px-3.5 py-2 text-[11px] text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span>Otras tiendas:</span>
+                      {otrasTiendasActivas.map((t) => (
+                        <a
+                          key={t.id}
+                          href={t.urlBusqueda ? t.urlBusqueda.replace("{q}", encodeURIComponent(textoTrim)) : `https://${t.dominio}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-0.5 font-medium text-foreground hover:text-primary underline-offset-2 hover:underline"
+                        >
+                          {t.nombre.replace(/ Mérida$/i, "")}
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </a>
+                      ))}
+                      <span className="w-full text-[10px]">
+                        ¿Lo encontraste en otra tienda? Pega el link en este buscador.
+                      </span>
+                    </li>
+                  )}
+                </>
+              ) : (
+                <li
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    consultarFerreteriasEnVivo();
+                  }}
+                  className="cursor-pointer border-t px-3.5 py-2.5 text-sm hover:bg-muted/80 transition-colors flex items-start gap-2.5"
+                >
+                  <Sparkles className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-foreground">
+                      Buscar «{textoTrim}» en ferreterías reales
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      Solo consulta al hacer clic · se guarda en tu biblioteca
+                    </div>
+                  </div>
+                </li>
+              )}
+            </>
+          )}
+
+          {alLibre && !esUrl && textoTrim.length >= 2 && (
             <li
               onMouseDown={(e) => {
                 e.preventDefault();
-                alLibre(texto.trim());
-                setTexto("");
-                setAbierto(false);
+                alLibre(textoTrim);
+                limpiarYCerrar();
               }}
               className="cursor-pointer border-t px-3.5 py-2.5 text-sm hover:bg-muted transition-colors"
             >
               <span className="text-primary font-semibold">+ {textoLibre}:</span>{" "}
-              <span className="font-medium">«{texto.trim()}»</span>
-              {!resultados.length && !resultadosInventario.length && (
+              <span className="font-medium">«{textoTrim}»</span>
+              {!resultados.length && !resultadosInventario.length && !resultadosFerreteria.length && (
                 <div className="text-xs text-muted-foreground">
                   No está en el inventario ni en el catálogo; el Encargado de Compras lo normalizará.
                 </div>
@@ -360,6 +770,7 @@ function EditorPartida({
   familias,
   unidades,
   errores,
+  puedeVerPrecioFerreteria = true,
   cambiar,
   quitar,
 }: {
@@ -368,11 +779,13 @@ function EditorPartida({
   familias: Familia[];
   unidades: string[];
   errores: Errores;
+  puedeVerPrecioFerreteria?: boolean;
   cambiar: (p: Partida) => void;
   quitar: () => void;
 }) {
   const fam = familias.find((f) => f.codigo === p.familia);
-  const delCatalogo = Boolean(p.articuloCatalogo);
+  const esDeFerreteria = Boolean(p.articuloCatalogo?.startsWith("FER-"));
+  const delCatalogo = Boolean(p.articuloCatalogo) && !esDeFerreteria;
   const err = (c: string) => errores[`p${indice}.${c}`];
   const set = (c: Partial<Partida>) => cambiar({ ...p, ...c });
 
@@ -382,7 +795,11 @@ function EditorPartida({
         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">
           {indice + 1}
         </span>
-        {delCatalogo ? (
+        {esDeFerreteria ? (
+          <Badge variant="outline" className="bg-sky-50 text-sky-700 border-sky-300 dark:bg-sky-950/40 dark:text-sky-300">
+            Ferretería · {p.articuloCatalogo}
+          </Badge>
+        ) : delCatalogo ? (
           <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300">
             Del catálogo · {p.articuloCatalogo}
           </Badge>
@@ -534,14 +951,23 @@ function EditorPartida({
 
         <div className="space-y-1">
           <Label className="text-xs font-semibold">Precio ref. sin IVA (MXN)</Label>
-          <Input
-            type="number"
-            min="0"
-            step="0.01"
-            placeholder="Opcional"
-            value={p.precioRefSinIva ?? ""}
-            onChange={(e) => set({ precioRefSinIva: e.target.value === "" ? null : Number(e.target.value) })}
-          />
+          {esDeFerreteria && !puedeVerPrecioFerreteria ? (
+            <Input
+              disabled
+              value=""
+              placeholder="Reservado para Compras"
+              className="text-xs italic"
+            />
+          ) : (
+            <Input
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="Opcional"
+              value={p.precioRefSinIva ?? ""}
+              onChange={(e) => set({ precioRefSinIva: e.target.value === "" ? null : Number(e.target.value) })}
+            />
+          )}
           {err("precio") && <p className="text-xs text-destructive">{err("precio")}</p>}
         </div>
 
@@ -656,6 +1082,10 @@ function FormularioSolicitudView({
     { codigo: string; nombre: string }[]
   >([]);
   const { familias, articulos, unidades, areas, proyectos } = catalogos;
+  const { config: configFerreterias } = useConfigFerreterias();
+  const { items: bibliotecaFerreterias } = useBibliotecaFerreterias();
+  const puedeVerPrecioFerreteria =
+    esCompras(perfil) || esDireccion(perfil) || configFerreterias.mostrarPrecioASolicitantes;
 
   // Cotizaciones ACEPTADAS pertenecientes al perfil del usuario actual (listas para asignar compras)
   useEffect(() => {
@@ -787,6 +1217,51 @@ function FormularioSolicitudView({
   function agregarLibre(texto: string) {
     set({
       partidas: [...d.partidas, { ...partidaVacia(d.partidas.length + 1), descripcion: texto }],
+    });
+  }
+
+  function agregarDeFerreteria(prod: ProductoFerreteria) {
+    void memorizarProductoFerreteria(prod, bibliotecaFerreterias);
+    const unidadMatch =
+      unidades.find((u) => u.toLowerCase() === (prod.unidadSugerida || "").toLowerCase()) || "Pieza";
+    const famMatch =
+      familias.find((f) => f.codigo === prod.familiaSugerida)?.codigo ||
+      familias.find((f) => f.codigo === "OTR")?.codigo ||
+      familias[0]?.codigo ||
+      "OTR";
+    const ferCod = prod.ferreteriaId.toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(0, 6) || "FER";
+    const skuCod = (prod.sku || "REF").replace(/\s+/g, "").slice(0, 14);
+    const p = partidaVacia(d.partidas.length + 1);
+    const espec = [
+      `Referencia ${prod.ferreteriaNombre}`,
+      prod.sku ? `SKU: ${prod.sku}` : "",
+      prod.disponible === true ? "En stock" : "",
+      prod.especificacion && prod.especificacion !== "Disponible en tienda" ? prod.especificacion : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    set({
+      partidas: [
+        ...d.partidas,
+        {
+          ...p,
+          familia: famMatch,
+          articuloCatalogo: `FER-${ferCod}-${skuCod}`,
+          codigoLocal: prod.sku || "",
+          descripcion: prod.nombre,
+          especificacion: espec,
+          marcaModeloRef: [prod.marca, prod.modelo || prod.sku].filter(Boolean).join(" / "),
+          unidad: unidadMatch,
+          precioRefSinIva: prod.precioRefSinIva,
+          notasUso: prod.url || "",
+          adjuntos: prod.imagenUrl ? [prod.imagenUrl] : [],
+        },
+      ],
+    });
+    toast({
+      title: "Artículo agregado desde ferretería",
+      description: `${prod.ferreteriaNombre}${prod.sku ? ` · ${prod.sku}` : ""} — guardado en tu biblioteca local.`,
     });
   }
 
@@ -1032,8 +1507,12 @@ function FormularioSolicitudView({
             articulos={articulos}
             familias={familias}
             inventario={inventarioAlmacen}
+            bibliotecaFerreterias={bibliotecaFerreterias}
+            configFerreterias={configFerreterias}
+            puedeVerPrecio={puedeVerPrecioFerreteria}
             alEscoger={agregarDelCatalogo}
             alEscogerInventario={agregarDelInventario}
+            alEscogerFerreteria={agregarDeFerreteria}
             alLibre={agregarLibre}
           />
           {errores.partidas && <p className="text-sm font-medium text-destructive">{errores.partidas}</p>}
@@ -1045,6 +1524,7 @@ function FormularioSolicitudView({
               familias={familias}
               unidades={unidades}
               errores={errores}
+              puedeVerPrecioFerreteria={puedeVerPrecioFerreteria}
               cambiar={(np) => set({ partidas: d.partidas.map((x, j) => (j === i ? np : x)) })}
               quitar={() => set({ partidas: renumerar(d.partidas.filter((_, j) => j !== i)) })}
             />
@@ -1255,6 +1735,98 @@ function ModalFormularioArticulo({
 
 // ---------- Vista Detalle y Revisión de una Solicitud ----------
 
+function BarraFlujo4x4({ s }: { s: Solicitud }) {
+  const ordenPortal: Estatus[] = ["BORRADOR", "ENVIADA", "APROBADA", "EXPORTADA"];
+  const ordenLocal: Estatus[] = ["IMPORTADA", "EN_COMPARATIVA", "OC_GENERADA", "ENTREGADA"];
+  const indiceGlobal: Partial<Record<Estatus, number>> = {
+    BORRADOR: 0,
+    ENVIADA: 1,
+    APROBADA: 2,
+    EXPORTADA: 3,
+    IMPORTADA: 4,
+    EN_COMPARATIVA: 5,
+    EN_AUTORIZACION: 5,
+    AUTORIZADA: 5,
+    OC_PARCIAL: 6,
+    OC_GENERADA: 6,
+    LISTO_ALMACEN: 6,
+    ENTREGADA: 7,
+  };
+  const actualIdx = indiceGlobal[s.estatus] ?? 0;
+  const etiquetas: Record<string, { label: string; sub: string }> = {
+    BORRADOR: { label: "Borrador", sub: "solicitante" },
+    ENVIADA: { label: "Enviada", sub: "¿Aprueba?" },
+    APROBADA: { label: "Aprobada", sub: "Compras revisa" },
+    EXPORTADA: { label: "Exportada", sub: "CSV en lote" },
+    IMPORTADA: { label: "Importada", sub: s.folioSistemaLocal || "folio SOL" },
+    EN_COMPARATIVA: { label: "En comparativa", sub: "cotizando" },
+    OC_GENERADA: { label: "OC generada", sub: s.estatus === "LISTO_ALMACEN" ? "listo en almacén" : "o parcial" },
+    ENTREGADA: { label: "Entregada", sub: "cierra solicitud" },
+  };
+  const esCancelada = s.estatus === "CANCELADA" || s.estatus === "RECHAZADA";
+
+  const renderPaso = (st: Estatus, idx: number, esLocal: boolean) => {
+    const done = !esCancelada && actualIdx > idx;
+    const current = !esCancelada && (
+      actualIdx === idx ||
+      (st === "EN_COMPARATIVA" && ["EN_AUTORIZACION", "AUTORIZADA"].includes(s.estatus)) ||
+      (st === "OC_GENERADA" && ["OC_PARCIAL", "LISTO_ALMACEN"].includes(s.estatus))
+    );
+    const info = etiquetas[st];
+    return (
+      <div
+        key={st}
+        className={`flex-1 min-w-[96px] rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
+          current
+            ? esLocal
+              ? "border-sky-600 bg-sky-50 text-sky-900 dark:bg-sky-950/50 dark:text-sky-100 ring-1 ring-sky-500/40"
+              : "border-[#1E3E62] bg-[#1E3E62]/10 text-[#1E3E62] dark:bg-blue-950/50 dark:text-blue-100 ring-1 ring-[#1E3E62]/30"
+            : done
+            ? "border-emerald-300 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200"
+            : "border-border bg-muted/30 text-muted-foreground"
+        }`}
+      >
+        <div className="text-[10.5px] font-bold leading-tight whitespace-nowrap">{info.label}</div>
+        <div className="text-[9.5px] opacity-80 truncate">{info.sub}</div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="rounded-xl border bg-card p-3 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+          <span>Fase 1 · En el portal (4 estatus)</span>
+          {esCancelada && (
+            <Badge variant="destructive" className="text-[10px]">
+              {ESTATUS[s.estatus].etiqueta}
+            </Badge>
+          )}
+          <span>Fase 2 · Sistema local (retorno CSV)</span>
+        </div>
+        <div className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
+          {ordenPortal.map((st, i) => renderPaso(st, i, false))}
+          <div className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-full bg-sky-700 text-white text-[10px] font-bold">
+            <span>CSV v1</span>
+            <ArrowRight className="h-3 w-3" />
+          </div>
+          {ordenLocal.map((st, i) => renderPaso(st, i + 4, true))}
+        </div>
+      </div>
+
+      {s.estatus === "BORRADOR" && s.motivoRechazo && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 px-3.5 py-2.5 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2">
+          <RotateCcw className="h-4 w-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
+          <div>
+            <b>Devuelta para corrección:</b> {s.motivoRechazo}{" "}
+            <span className="opacity-80">— Edita lo necesario y vuelve a enviarla.</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DetalleYRevisionSolicitud({
   s,
   perfil,
@@ -1274,6 +1846,9 @@ function DetalleYRevisionSolicitud({
 }) {
   const { toast } = useToast();
   const puedeGestionarCompras = esCompras(perfil);
+  const { config: configFerreterias } = useConfigFerreterias();
+  const puedeVerPrecioFerreteria =
+    puedeGestionarCompras || esDireccion(perfil) || configFerreterias.mostrarPrecioASolicitantes;
   const { datos: codigos } = useCodigosExternos(puedeGestionarCompras);
   const prdDe = useMemo(() => new Map((codigos ?? []).map((c) => [c.id, c.local])), [codigos]);
   const { datos: eventos } = useEventos(s.folioWeb);
@@ -1301,27 +1876,134 @@ function DetalleYRevisionSolicitud({
     previa?.motivos.filter((m) => m !== "SOLICITA_COMPRAS") ?? []
   );
 
-  // Estado de Avance OC
-  const [nuevoEstatusOc, setNuevoEstatusOc] = useState<Estatus>(
-    s.estatus === "LISTO_ALMACEN"
-      ? "ENTREGADA"
-      : s.estatus === "OC_GENERADA"
-      ? "LISTO_ALMACEN"
-      : "OC_GENERADA"
-  );
+  // Estado de Avance OC / Retorno Sistema Local (Fase 2)
+  const sugerirSiguienteFase2 = (st: Estatus): Estatus => {
+    if (st === "APROBADA") return "EN_COMPARATIVA";
+    if (st === "EXPORTADA") return "IMPORTADA";
+    if (st === "IMPORTADA") return "EN_COMPARATIVA";
+    if (st === "LISTO_ALMACEN") return "ENTREGADA";
+    if (st === "OC_GENERADA") return "LISTO_ALMACEN";
+    return "OC_GENERADA";
+  };
+  const [nuevoEstatusOc, setNuevoEstatusOc] = useState<Estatus>(() => sugerirSiguienteFase2(s.estatus));
   const [folioLocalOc, setFolioLocalOc] = useState(s.folioSistemaLocal || "");
   const [comentarioOc, setComentarioOc] = useState("");
+  const [mostrarCotizacionOpcional, setMostrarCotizacionOpcional] = useState(false);
+
+  // Estado del Cuadro Comparativo Multi-Proveedor
+  const routerDetalle = useRouter();
+  const [proveedoresCat, setProveedoresCat] = useState<ProveedorRef[]>([]);
+  const [modalOfertaAbierto, setModalOfertaAbierto] = useState(false);
+  const [ofertaEnEdicion, setOfertaEnEdicion] = useState<OfertaProveedor | null>(null);
+  const [previewComparativaPdf, setPreviewComparativaPdf] = useState(false);
+
+  useEffect(() => {
+    if (!puedeGestionarCompras) return;
+    return onSnapshot(
+      collection(db, "suppliers"),
+      (snap) => {
+        setProveedoresCat(
+          snap.docs
+            .map((d) => {
+              const x = d.data();
+              return {
+                id: d.id,
+                name: String(x.name || ""),
+                rfc: String(x.rfc || ""),
+                contactPerson: String(x.contactPerson || ""),
+                phone: String(x.phone || ""),
+                email: String(x.email || ""),
+                creditTime: String(x.creditTime || ""),
+                address: String(x.address || ""),
+              };
+            })
+            .sort((a, b) => a.name.localeCompare(b.name))
+        );
+      },
+      () => setProveedoresCat([])
+    );
+  }, [puedeGestionarCompras]);
+
+  const comparativas = s.comparativas ?? [];
+  const resComp = useMemo(() => resumenComparativa(comparativas), [comparativas]);
+
+  async function handleGuardarOfertaModal(
+    solTarget: Solicitud,
+    oferta: OfertaProveedor,
+    esEdicion: boolean
+  ) {
+    setOcupado(true);
+    try {
+      const lista = esEdicion
+        ? comparativas.map((o) => (o.id === oferta.id ? oferta : o))
+        : [...comparativas, oferta];
+      await guardarComparativas(
+        perfil,
+        solTarget,
+        lista,
+        `${esEdicion ? "Actualizó" : "Agregó"} oferta de ${oferta.proveedor} (${pesos(oferta.montoSinIva)} sin IVA)`
+      );
+      toast({ title: esEdicion ? "Cotización actualizada" : "Cotización agregada a la comparativa" });
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function handleEliminarOferta(id: string) {
+    setOcupado(true);
+    try {
+      await guardarComparativas(
+        perfil,
+        s,
+        comparativas.filter((o) => o.id !== id),
+        "Retiró oferta de la comparativa"
+      );
+      toast({ title: "Oferta eliminada" });
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function handleElegirGanadora(oferta: OfertaProveedor) {
+    setOcupado(true);
+    try {
+      const actualizadas = comparativas.map((o) => ({
+        ...o,
+        seleccionada: o.id === oferta.id,
+      }));
+      await guardarComparativas(
+        perfil,
+        s,
+        actualizadas,
+        `Seleccionó oferta ganadora: ${oferta.proveedor} (${pesos(oferta.montoSinIva)} sin IVA)`
+      );
+      setMontoCot(String(oferta.montoSinIva));
+      setProveedorCot(oferta.proveedor);
+      setReferenciaCot(oferta.referencia || s.folioSistemaLocal || "");
+      setMostrarCotizacionOpcional(true);
+      toast({
+        title: "Proveedor ganador seleccionado",
+        description: `${oferta.proveedor} · ${pesos(oferta.montoSinIva)} cargado en Autorización.`,
+      });
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  function handleGenerarOcDesdeOferta(oferta: OfertaProveedor) {
+    guardarPrefillOrdenCompra(s, oferta, proveedoresCat);
+    toast({
+      title: "Datos transferidos a Órdenes de Compra",
+      description: `Se abrirá el borrador para ${oferta.proveedor}.`,
+    });
+    routerDetalle.push("/admin/purchase-orders?prefill=1");
+  }
 
   // Sugerir automáticamente el siguiente estatus lógico al cambiar s.estatus
   useEffect(() => {
-    setNuevoEstatusOc(
-      s.estatus === "LISTO_ALMACEN"
-        ? "ENTREGADA"
-        : s.estatus === "OC_GENERADA"
-        ? "LISTO_ALMACEN"
-        : "OC_GENERADA"
-    );
-  }, [s.estatus]);
+    setNuevoEstatusOc(sugerirSiguienteFase2(s.estatus));
+    setFolioLocalOc(s.folioSistemaLocal || "");
+  }, [s.estatus, s.folioSistemaLocal]);
   const [stockAlmacen, setStockAlmacen] = useState<
     {
       id: string;
@@ -1593,10 +2275,10 @@ function DetalleYRevisionSolicitud({
   }
 
   async function handleGuardarAvanceOc() {
-    if (nuevoEstatusOc !== "ENTREGADA" && nuevoEstatusOc !== "LISTO_ALMACEN" && !folioLocalOc.trim()) {
+    if (["OC_PARCIAL", "OC_GENERADA"].includes(nuevoEstatusOc) && !folioLocalOc.trim()) {
       toast({
-        title: "Folio OC requerido",
-        description: "Escribe el folio de la Orden de Compra del sistema local.",
+        title: "Folio SOL / OC requerido",
+        description: "Escribe el folio de la solicitud u Orden de Compra del sistema local.",
         variant: "destructive",
       });
       return;
@@ -1632,8 +2314,13 @@ function DetalleYRevisionSolicitud({
             <ArrowLeft className="h-4 w-4 mr-1.5" /> Volver
           </Button>
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <span className="font-mono text-lg font-bold">{s.folioWeb}</span>
+              {s.codigoCorporativo && (
+                <Badge variant="outline" className="font-mono text-[10.5px] border-indigo-300 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300">
+                  {s.codigoCorporativo}
+                </Badge>
+              )}
               <EstatusBadge estatus={s.estatus} />
               {s.urgencia === "URGENTE" && <Badge variant="destructive">Urgente</Badge>}
             </div>
@@ -1702,6 +2389,9 @@ function DetalleYRevisionSolicitud({
         </div>
       </div>
 
+      {/* Mapa Visual del Flujo 4 + 4 (En el Portal -> CSV v1 -> Sistema Local) */}
+      <BarraFlujo4x4 s={s} />
+
       {/* Datos Generales (Siempre al principio al abrir el folio) */}
       <Card>
         <CardHeader className="pb-3">
@@ -1757,6 +2447,206 @@ function DetalleYRevisionSolicitud({
               <span>{s.observaciones}</span>
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      {/* Partidas y Normalización PRD */}
+      <Card>
+        <CardHeader className="pb-3 flex flex-row items-center justify-between">
+          <div>
+            <CardTitle className="text-base">
+              Partidas Solicitadas ({partidas.length})
+            </CardTitle>
+            {puedeGestionarCompras && (
+              <CardDescription>
+                Vincula conceptos libres al catálogo o asigna su código PRD antes de exportar al sistema local.{" "}
+                {sinPrd > 0 ? (
+                  <Badge variant="outline" className="ml-1 text-amber-700 border-amber-300">
+                    {sinPrd} sin código PRD
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="ml-1 text-emerald-700 border-emerald-300">
+                    Todas con PRD
+                  </Badge>
+                )}
+              </CardDescription>
+            )}
+          </div>
+          {editablePartidas && (
+            <Button size="sm" onClick={handleGuardarNormalizacion} disabled={!hayCambiosPartidas || ocupado}>
+              <Save className="h-4 w-4 mr-1.5" />
+              {hayCambiosPartidas ? "Guardar Normalización" : "Sin cambios"}
+            </Button>
+          )}
+        </CardHeader>
+        <CardContent>
+          <div className="rounded-md border overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-12">#</TableHead>
+                  <TableHead>Artículo y Especificación</TableHead>
+                  <TableHead>Marca ref.</TableHead>
+                  <TableHead className="text-right">Cantidad</TableHead>
+                  <TableHead className="text-right">Precio ref.</TableHead>
+                  {puedeGestionarCompras && <TableHead className="w-72">Código PRD / Catálogo</TableHead>}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {partidas.map((p, i) => (
+                  <TableRow key={p.renglon} className="align-top">
+                    <TableCell className="text-muted-foreground">{p.renglon}</TableCell>
+                    <TableCell>
+                      <div className="font-medium flex flex-wrap items-center gap-2">
+                        <span>{p.descripcion}</span>
+                        {p.articuloCatalogo ? (
+                          <Badge variant="outline" className="text-emerald-700 border-emerald-300 font-mono text-[11px]">
+                            {p.articuloCatalogo}
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline" className="text-amber-700 border-amber-300 text-[11px]">
+                            Concepto libre
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="text-xs text-muted-foreground mt-0.5">
+                        {especificacionCompleta(p, catalogos.familias) || "Sin especificación adicional"}
+                      </div>
+                      {p.notasUso && (
+                        <div className="text-xs text-muted-foreground mt-0.5 flex flex-wrap items-center gap-1.5">
+                          {/^https?:\/\/\S+$/i.test(p.notasUso.trim()) ? (
+                            <a
+                              href={p.notasUso.trim()}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                            >
+                              Ver ficha en ferretería
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          ) : p.notasUso.includes("https://") ? (
+                            (() => {
+                              const m = p.notasUso.match(/https?:\/\/\S+/i);
+                              const url = m ? m[0] : "";
+                              const rest = url ? p.notasUso.replace(url, "").trim() : p.notasUso;
+                              return (
+                                <>
+                                  {rest && <span>Uso: {rest}</span>}
+                                  {url && (
+                                    <a
+                                      href={url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                                    >
+                                      Ver ficha en ferretería
+                                      <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  )}
+                                </>
+                              );
+                            })()
+                          ) : (
+                            <span>Uso: {p.notasUso}</span>
+                          )}
+                        </div>
+                      )}
+                      {p.adjuntos && p.adjuntos.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-1.5">
+                          {p.adjuntos.map((img, imgIdx) => (
+                            <a
+                              key={imgIdx}
+                              href={img}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="h-11 w-11 rounded-md border overflow-hidden bg-muted hover:ring-2 hover:ring-primary/50 transition block"
+                              title="Abrir foto en nueva pestaña"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img src={img} alt={`Foto ${imgIdx + 1}`} className="h-full w-full object-cover" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                      {vinculandoIdx === i && (
+                        <div className="mt-2 max-w-md space-y-1">
+                          <BuscadorArticulos
+                            articulos={catalogos.articulos}
+                            familias={catalogos.familias}
+                            alEscoger={(a) => vincularPartida(i, a.id)}
+                          />
+                          <Button variant="ghost" size="sm" onClick={() => setVinculandoIdx(null)}>
+                            Cancelar vínculo
+                          </Button>
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">{p.marcaModeloRef || "—"}</TableCell>
+                    <TableCell className="text-right font-medium whitespace-nowrap">
+                      {p.cantidad} {p.unidad}
+                    </TableCell>
+                    <TableCell className="text-right whitespace-nowrap">
+                      {p.articuloCatalogo?.startsWith("FER-") && !puedeVerPrecioFerreteria ? (
+                        <span className="text-xs italic text-muted-foreground">Reservado</span>
+                      ) : (
+                        pesos(p.precioRefSinIva)
+                      )}
+                    </TableCell>
+                    {puedeGestionarCompras && (
+                      <TableCell>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Input
+                            className="h-8 w-28 font-mono text-xs"
+                            placeholder="PRD-0000"
+                            value={p.codigoLocal}
+                            disabled={!editablePartidas}
+                            onChange={(e) => cambiarPartida(i, { codigoLocal: e.target.value.trim() })}
+                          />
+                          {editablePartidas && (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-8 px-2 text-xs"
+                                onClick={() => setVinculandoIdx(i)}
+                              >
+                                <Link2 className="h-3.5 w-3.5 mr-1" /> Vincular
+                              </Button>
+                              {!p.articuloCatalogo && (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  className="h-8 px-2 text-xs"
+                                  onClick={() =>
+                                    setNuevoArticulo({
+                                      indice: i,
+                                      borrador: {
+                                        familia: p.familia,
+                                        nombre: p.descripcion,
+                                        atributos: { ...p.atributos },
+                                        unidad: p.unidad,
+                                        sinonimos: [p.descripcion],
+                                        activo: true,
+                                        codigoLocal: p.codigoLocal,
+                                      },
+                                    })
+                                  }
+                                >
+                                  + Catálogo
+                                </Button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </TableCell>
+                    )}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
         </CardContent>
       </Card>
 
@@ -1893,13 +2783,10 @@ function DetalleYRevisionSolicitud({
               {etapa1 ? (
                 <>
                   <Button size="sm" onClick={() => setModalAccion("aprobar")}>
-                    <CheckCircle2 className="h-4 w-4 mr-1.5" /> Aprobar Solicitud
+                    <CheckCircle2 className="h-4 w-4 mr-1.5" /> Aprobar (pasar a Compras)
                   </Button>
                   <Button variant="outline" size="sm" onClick={() => setModalAccion("devolver")}>
-                    Devolver
-                  </Button>
-                  <Button variant="destructive" size="sm" onClick={() => setModalAccion("rechazar")}>
-                    Rechazar
+                    <RotateCcw className="h-4 w-4 mr-1.5" /> No aprobar (corregir y reenviar)
                   </Button>
                 </>
               ) : (
@@ -1920,148 +2807,15 @@ function DetalleYRevisionSolicitud({
         </Card>
       )}
 
-      {/* Panel de Cotización y Avance (Solo Encargado de Compras / Admin) */}
-      {puedeGestionarCompras && ["APROBADA", "EXPORTADA", "IMPORTADA", "EN_COMPARATIVA"].includes(s.estatus) && (
-        <Card className="border-amber-300/80 dark:border-amber-800">
-          <CardHeader className="pb-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle className="text-base">Cotización Ganadora para Autorización</CardTitle>
-                <CardDescription>
-                  Registra el monto total sin IVA y el proveedor. La matriz decide automáticamente quién autoriza.
-                </CardDescription>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {configAprob?.config.gerenteMontoLibre !== false && (
-                  <Button
-                    size="sm"
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
-                    disabled={ocupado}
-                    onClick={async () => {
-                      setOcupado(true);
-                      try {
-                        await cambiarAvance(
-                          perfil,
-                          s,
-                          "AUTORIZADA",
-                          s.folioSistemaLocal || "",
-                          "Autorizada directamente por Gerente de Compras (sin captura de cotización previa)"
-                        );
-                        toast({
-                          title: "Solicitud Autorizada Directamente",
-                          description: "Ya puedes registrar la Orden de Compra o marcarla como Entregada / Surtida desde Almacén.",
-                        });
-                      } catch (e) {
-                        toast({ title: "Error", description: (e as Error).message, variant: "destructive" });
-                      } finally {
-                        setOcupado(false);
-                      }
-                    }}
-                  >
-                    <CheckCircle2 className="h-4 w-4" /> Autorizar Directo
-                  </Button>
-                )}
-                {s.estatus !== "EN_COMPARATIVA" && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={ocupado}
-                    onClick={() => cambiarAvance(perfil, s, "EN_COMPARATIVA", s.folioSistemaLocal, "")}
-                  >
-                    Marcar en Comparativa
-                  </Button>
-                )}
-                {s.modalidad === "COTIZACION" && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={ocupado}
-                    onClick={() =>
-                      cambiarAvance(perfil, s, "ENTREGADA", s.folioSistemaLocal, "Cotización entregada al solicitante")
-                    }
-                  >
-                    Cerrar (Cotización entregada)
-                  </Button>
-                )}
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-3">
-              <div className="space-y-1">
-                <Label className="text-xs font-semibold">Monto total sin IVA (MXN) *</Label>
-                <Input
-                  inputMode="decimal"
-                  placeholder="0.00"
-                  value={montoCot}
-                  onChange={(e) => setMontoCot(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs font-semibold">Proveedor *</Label>
-                <Input
-                  placeholder="Nombre del proveedor"
-                  value={proveedorCot}
-                  onChange={(e) => setProveedorCot(e.target.value)}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs font-semibold">Referencia (Comparativa / OC local)</Label>
-                <Input
-                  className="font-mono"
-                  placeholder="SOL-2026-0001"
-                  value={referenciaCot}
-                  onChange={(e) => setReferenciaCot(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-6">
-              {(["PROVEEDOR_UNICO"] as MotivoEscalamiento[]).map((m) => (
-                <label key={m} className="flex items-center gap-2 text-sm cursor-pointer">
-                  <Checkbox
-                    checked={motivosCot.includes(m)}
-                    onCheckedChange={(checked) =>
-                      setMotivosCot((prev) =>
-                        checked ? [...prev, m] : prev.filter((x) => x !== m)
-                      )
-                    }
-                  />
-                  <span>{MOTIVOS_ESCALAMIENTO[m]}</span>
-                </label>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-muted p-3">
-              <div className="text-sm">
-                {nivelCalculado ? (
-                  <>
-                    Nivel que autoriza: <b>{NIVELES[nivelCalculado]}</b>
-                  </>
-                ) : (
-                  <span className="text-muted-foreground">Escribe el monto para calcular quién autoriza.</span>
-                )}
-              </div>
-              <Button onClick={handleRegistrarCotizacion} disabled={ocupado || !nivelCalculado}>
-                {nivelCalculado === "compras"
-                  ? "Autorizar Compra Directamente"
-                  : nivelCalculado
-                  ? `Enviar a ${NIVELES[nivelCalculado]}`
-                  : "Registrar Cotización"}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Avance de Orden de Compra / Entrega */}
-      {puedeGestionarCompras && ["AUTORIZADA", "OC_PARCIAL", "OC_GENERADA", "LISTO_ALMACEN"].includes(s.estatus) && (
-        <Card className="border-emerald-300/80 dark:border-emerald-800">
+      {/* Fase 2 · En el sistema local (Avance / Retorno directo desde APROBADA / EXPORTADA) */}
+      {puedeGestionarCompras &&
+        ["APROBADA", "EXPORTADA", "IMPORTADA", "EN_COMPARATIVA", "AUTORIZADA", "OC_PARCIAL", "OC_GENERADA", "LISTO_ALMACEN"].includes(s.estatus) && (
+        <Card className="border-sky-300/80 dark:border-sky-800">
           <CardHeader className="pb-3 flex flex-row flex-wrap items-center justify-between gap-2">
             <div>
-              <CardTitle className="text-base">Avance de Orden de Compra y Entrega</CardTitle>
+              <CardTitle className="text-base">Fase 2 · Avance en el sistema local / Retorno</CardTitle>
               <CardDescription className="text-xs">
-                Cambia a <b>Listo en Almacén</b> cuando el material ya esté físicamente en bodega para que el ingeniero pase a recogerlo y firmar su Vale.
+                Actualiza aquí manualmente o sube el <b>CSV de Retorno</b> en la Bandeja de Compras (Folio <code>SOL-...</code> / OC). Marca <b>Listo en Almacén</b> cuando llegue a bodega.
               </CardDescription>
             </div>
             <Button
@@ -2097,7 +2851,7 @@ function DetalleYRevisionSolicitud({
                 value={nuevoEstatusOc}
                 onChange={(e) => setNuevoEstatusOc(e.target.value as Estatus)}
               >
-                {(["OC_PARCIAL", "OC_GENERADA", "LISTO_ALMACEN", "ENTREGADA"] as Estatus[]).map((o) => (
+                {(["IMPORTADA", "EN_COMPARATIVA", "OC_PARCIAL", "OC_GENERADA", "LISTO_ALMACEN", "ENTREGADA"] as Estatus[]).map((o) => (
                   <option key={o} value={o}>
                     {ESTATUS[o].etiqueta}
                   </option>
@@ -2105,10 +2859,10 @@ function DetalleYRevisionSolicitud({
               </select>
             </div>
             <div className="space-y-1">
-              <Label className="text-xs font-semibold">Folio OC (Sistema Local)</Label>
+              <Label className="text-xs font-semibold">Folio SOL / OC (Sistema Local)</Label>
               <Input
                 className="font-mono"
-                placeholder="OC-2026-001"
+                placeholder="SOL-2026-0001"
                 value={folioLocalOc}
                 onChange={(e) => setFolioLocalOc(e.target.value)}
               />
@@ -2127,6 +2881,349 @@ function DetalleYRevisionSolicitud({
           </CardContent>
         </Card>
       )}
+
+      {/* Cuadro Comparativo Multi-Proveedor (Cotizaciones de Proveedores) */}
+      {puedeGestionarCompras && !["BORRADOR", "CANCELADA", "RECHAZADA"].includes(s.estatus) && (
+        <Card className="border-indigo-300/70 dark:border-indigo-900">
+          <CardHeader className="pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Scale className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <div>
+                  <CardTitle className="text-base">
+                    Cuadro Comparativo de Proveedores ({comparativas.length}/3 ofertas)
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Compara ofertas lado a lado, imprime el Cuadro Comparativo en PDF y genera la Orden de Compra en 1 clic.
+                  </CardDescription>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {resComp.ahorroMxn > 0 && (
+                  <Badge variant="outline" className="border-emerald-400 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 text-[10.5px]">
+                    Ahorro vs mayor: {pesos(resComp.ahorroMxn)} ({resComp.ahorroPorcentaje}%)
+                  </Badge>
+                )}
+                {comparativas.length >= 3 && (
+                  <Badge className="bg-emerald-600 text-white text-[10.5px]">Comparativa completa (3+)</Badge>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs gap-1.5 border-blue-300 text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-400"
+                  disabled={!comparativas.length}
+                  onClick={() => setPreviewComparativaPdf(true)}
+                >
+                  <Eye className="h-3.5 w-3.5" /> Vista Previa PDF
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 text-xs gap-1.5"
+                  disabled={ocupado}
+                  onClick={() => {
+                    setOfertaEnEdicion(null);
+                    setModalOfertaAbierto(true);
+                  }}
+                >
+                  <PlusCircle className="h-3.5 w-3.5" /> Registrar Cotización
+                </Button>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {comparativas.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
+                Aún no hay cotizaciones de proveedores registradas para esta solicitud. Pulsa <b>+ Registrar Cotización</b> para agregar ofertas.
+              </div>
+            ) : (
+              <div className="rounded-md border overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Proveedor</TableHead>
+                      <TableHead className="text-right">Subtotal s/IVA</TableHead>
+                      <TableHead className="text-right">Total c/IVA</TableHead>
+                      <TableHead>Entrega / Disp.</TableHead>
+                      <TableHead>Condiciones</TableHead>
+                      <TableHead>Vigencia</TableHead>
+                      <TableHead className="text-right">Acciones</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {comparativas.map((of) => {
+                      const tot = calcularTotalesOferta({
+                        montoSinIva: of.montoSinIva,
+                        descuentoPorcentaje: of.descuentoPorcentaje,
+                        flete: of.flete,
+                        ivaPorcentaje: of.ivaPorcentaje,
+                        moneda: of.moneda,
+                        tipoCambio: of.tipoCambio,
+                      });
+                      const tc = of.moneda === "USD" ? Math.max(0.01, Number(of.tipoCambio) || 1) : 1;
+                      const esMejor =
+                        resComp.mejorMonto !== null &&
+                        Math.abs(tot.subtotalNeto * tc - resComp.mejorMonto) < 0.01;
+                      const mon = of.moneda || "MXN";
+                      return (
+                        <TableRow
+                          key={of.id}
+                          className={of.seleccionada ? "bg-emerald-50/70 dark:bg-emerald-950/30" : ""}
+                        >
+                          <TableCell>
+                            <div className="font-semibold text-xs flex flex-wrap items-center gap-1.5">
+                              {of.proveedor}
+                              {esMejor && (
+                                <Badge variant="outline" className="border-emerald-400 text-emerald-700 dark:text-emerald-300 text-[9.5px] px-1.5 py-0">
+                                  Mejor precio
+                                </Badge>
+                              )}
+                              {of.seleccionada && (
+                                <Badge className="bg-emerald-600 text-white text-[9.5px] px-1.5 py-0">
+                                  Ganadora
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="font-mono text-[10px] text-muted-foreground">
+                              {[of.rfc, of.referencia ? `Ref: ${of.referencia}` : ""].filter(Boolean).join(" · ") || "—"}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right font-semibold text-xs whitespace-nowrap">
+                            {pesos(of.montoSinIva)} {mon !== "MXN" ? mon : ""}
+                            {(of.flete || 0) > 0 && (
+                              <div className="text-[10px] font-normal text-muted-foreground">+ flete {pesos(of.flete || 0)}</div>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right font-bold text-xs whitespace-nowrap">
+                            {pesos(tot.totalConIva)} {mon !== "MXN" ? mon : ""}
+                            {mon === "USD" && (
+                              <div className="text-[10px] font-normal text-muted-foreground">≈ {pesos(tot.totalMxn)} MXN</div>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs whitespace-nowrap">
+                            <div>{of.tiempoEntrega || "—"}</div>
+                            {of.disponibilidad && (
+                              <div className="text-[10px] text-muted-foreground">{of.disponibilidad.replace("_", " ")}</div>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs whitespace-nowrap">
+                            <div>{of.condicionesPago || "—"}</div>
+                            {of.garantia && <div className="text-[10px] text-muted-foreground">Gar.: {of.garantia}</div>}
+                          </TableCell>
+                          <TableCell className="text-xs whitespace-nowrap">{of.vigencia || "—"}</TableCell>
+                          <TableCell className="text-right whitespace-nowrap space-x-1">
+                            {!of.seleccionada && (
+                              <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={ocupado} onClick={() => handleElegirGanadora(of)}>
+                                Elegir ganadora
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant={of.seleccionada ? "default" : "outline"}
+                              className="h-7 text-[11px] gap-1"
+                              onClick={() => handleGenerarOcDesdeOferta(of)}
+                              title="Prellenar y abrir una nueva Orden de Compra"
+                            >
+                              <ArrowRight className="h-3 w-3" /> Generar OC
+                            </Button>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="h-7 w-7"
+                              disabled={ocupado}
+                              title="Editar oferta"
+                              onClick={() => {
+                                setOfertaEnEdicion(of);
+                                setModalOfertaAbierto(true);
+                              }}
+                            >
+                              <Edit className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive" disabled={ocupado} onClick={() => handleEliminarOferta(of.id)}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </CardContent>
+
+          <ModalCotizacionProveedor
+            open={modalOfertaAbierto}
+            onOpenChange={setModalOfertaAbierto}
+            solicitud={s}
+            ofertaEditar={ofertaEnEdicion}
+            proveedores={proveedoresCat}
+            registradoPor={perfil.nombre}
+            onSave={handleGuardarOfertaModal}
+          />
+
+          <PdfPreviewDialog
+            isOpen={previewComparativaPdf}
+            onOpenChange={setPreviewComparativaPdf}
+            title={`Cuadro Comparativo — ${s.folioSistemaLocal || s.folioWeb}`}
+            fileName={`Comparativa_${s.folioSistemaLocal || s.folioWeb}.pdf`}
+            generateDoc={() =>
+              generarCuadroComparativoPDFDoc(
+                s,
+                comparativas,
+                catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? s.area
+              )
+            }
+          />
+        </Card>
+      )}
+
+      {/* Panel de Cotización y Matriz de Montos (colapsable cuando el gerente tiene monto libre) */}
+      {puedeGestionarCompras && ["APROBADA", "EXPORTADA", "IMPORTADA", "EN_COMPARATIVA"].includes(s.estatus) && (() => {
+        const modoLibre = !configAprob || configAprob.config.gerenteMontoLibre !== false || (configAprob.config.umbralCompras ?? 0) <= 0;
+        const abierto = !modoLibre || mostrarCotizacionOpcional;
+        return (
+          <Card className="border-amber-300/80 dark:border-amber-800">
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-base">
+                    Autorización por matriz de montos {modoLibre ? "(opcional)" : ""}
+                  </CardTitle>
+                  <CardDescription>
+                    {modoLibre
+                      ? "Tu perfil tiene monto libre; registra cotización ganadora solo si deseas dejar constancia de proveedor/monto o escalar."
+                      : "Registra el monto total sin IVA y el proveedor. La matriz decide automáticamente quién autoriza."}
+                  </CardDescription>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {modoLibre && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5"
+                      onClick={() => setMostrarCotizacionOpcional((v) => !v)}
+                    >
+                      {abierto ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                      {abierto ? "Ocultar formulario" : "Capturar cotización"}
+                    </Button>
+                  )}
+                  {configAprob?.config.gerenteMontoLibre !== false && (
+                    <Button
+                      size="sm"
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+                      disabled={ocupado}
+                      onClick={async () => {
+                        setOcupado(true);
+                        try {
+                          await cambiarAvance(
+                            perfil,
+                            s,
+                            "AUTORIZADA",
+                            s.folioSistemaLocal || "",
+                            "Autorizada directamente por Gerente de Compras (sin captura de cotización previa)"
+                          );
+                          toast({
+                            title: "Solicitud Autorizada Directamente",
+                            description: "Ya puedes registrar la Orden de Compra o marcarla como Entregada / Surtida desde Almacén.",
+                          });
+                        } catch (e) {
+                          toast({ title: "Error", description: (e as Error).message, variant: "destructive" });
+                        } finally {
+                          setOcupado(false);
+                        }
+                      }}
+                    >
+                      <CheckCircle2 className="h-4 w-4" /> Autorizar Directo
+                    </Button>
+                  )}
+                  {s.modalidad === "COTIZACION" && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={ocupado}
+                      onClick={() =>
+                        cambiarAvance(perfil, s, "ENTREGADA", s.folioSistemaLocal, "Cotización entregada al solicitante")
+                      }
+                    >
+                      Cerrar (Cotización entregada)
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </CardHeader>
+            {abierto && (
+              <CardContent className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Monto total sin IVA (MXN) *</Label>
+                    <Input
+                      inputMode="decimal"
+                      placeholder="0.00"
+                      value={montoCot}
+                      onChange={(e) => setMontoCot(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Proveedor *</Label>
+                    <Input
+                      placeholder="Nombre del proveedor"
+                      value={proveedorCot}
+                      onChange={(e) => setProveedorCot(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Referencia (Comparativa / OC local)</Label>
+                    <Input
+                      className="font-mono"
+                      placeholder="SOL-2026-0001"
+                      value={referenciaCot}
+                      onChange={(e) => setReferenciaCot(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-6">
+                  {(["PROVEEDOR_UNICO"] as MotivoEscalamiento[]).map((m) => (
+                    <label key={m} className="flex items-center gap-2 text-sm cursor-pointer">
+                      <Checkbox
+                        checked={motivosCot.includes(m)}
+                        onCheckedChange={(checked) =>
+                          setMotivosCot((prev) =>
+                            checked ? [...prev, m] : prev.filter((x) => x !== m)
+                          )
+                        }
+                      />
+                      <span>{MOTIVOS_ESCALAMIENTO[m]}</span>
+                    </label>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-muted p-3">
+                  <div className="text-sm">
+                    {nivelCalculado ? (
+                      <>
+                        Nivel que autoriza: <b>{NIVELES[nivelCalculado]}</b>
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">Escribe el monto para calcular quién autoriza.</span>
+                    )}
+                  </div>
+                  <Button onClick={handleRegistrarCotizacion} disabled={ocupado || !nivelCalculado}>
+                    {nivelCalculado === "compras"
+                      ? "Autorizar Compra Directamente"
+                      : nivelCalculado
+                      ? `Enviar a ${NIVELES[nivelCalculado]}`
+                      : "Registrar Cotización"}
+                  </Button>
+                </div>
+              </CardContent>
+            )}
+          </Card>
+        );
+      })()}
 
       {/* Resumen de Cotización Autorizada */}
       {s.autorizacion && (
@@ -2158,164 +3255,6 @@ function DetalleYRevisionSolicitud({
           </CardContent>
         </Card>
       )}
-
-      {/* Partidas y Normalización PRD */}
-      <Card>
-        <CardHeader className="pb-3 flex flex-row items-center justify-between">
-          <div>
-            <CardTitle className="text-base">
-              Partidas Solicitadas ({partidas.length})
-            </CardTitle>
-            {puedeGestionarCompras && (
-              <CardDescription>
-                Vincula conceptos libres al catálogo o asigna su código PRD antes de exportar al sistema local.{" "}
-                {sinPrd > 0 ? (
-                  <Badge variant="outline" className="ml-1 text-amber-700 border-amber-300">
-                    {sinPrd} sin código PRD
-                  </Badge>
-                ) : (
-                  <Badge variant="outline" className="ml-1 text-emerald-700 border-emerald-300">
-                    Todas con PRD
-                  </Badge>
-                )}
-              </CardDescription>
-            )}
-          </div>
-          {editablePartidas && (
-            <Button size="sm" onClick={handleGuardarNormalizacion} disabled={!hayCambiosPartidas || ocupado}>
-              <Save className="h-4 w-4 mr-1.5" />
-              {hayCambiosPartidas ? "Guardar Normalización" : "Sin cambios"}
-            </Button>
-          )}
-        </CardHeader>
-        <CardContent>
-          <div className="rounded-md border overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-12">#</TableHead>
-                  <TableHead>Artículo y Especificación</TableHead>
-                  <TableHead>Marca ref.</TableHead>
-                  <TableHead className="text-right">Cantidad</TableHead>
-                  <TableHead className="text-right">Precio ref.</TableHead>
-                  {puedeGestionarCompras && <TableHead className="w-72">Código PRD / Catálogo</TableHead>}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {partidas.map((p, i) => (
-                  <TableRow key={p.renglon} className="align-top">
-                    <TableCell className="text-muted-foreground">{p.renglon}</TableCell>
-                    <TableCell>
-                      <div className="font-medium flex flex-wrap items-center gap-2">
-                        <span>{p.descripcion}</span>
-                        {p.articuloCatalogo ? (
-                          <Badge variant="outline" className="text-emerald-700 border-emerald-300 font-mono text-[11px]">
-                            {p.articuloCatalogo}
-                          </Badge>
-                        ) : (
-                          <Badge variant="outline" className="text-amber-700 border-amber-300 text-[11px]">
-                            Concepto libre
-                          </Badge>
-                        )}
-                      </div>
-                      <div className="text-xs text-muted-foreground mt-0.5">
-                        {especificacionCompleta(p, catalogos.familias) || "Sin especificación adicional"}
-                      </div>
-                      {p.notasUso && (
-                        <div className="text-xs text-muted-foreground mt-0.5">Uso: {p.notasUso}</div>
-                      )}
-                      {p.adjuntos && p.adjuntos.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 mt-1.5">
-                          {p.adjuntos.map((img, imgIdx) => (
-                            <a
-                              key={imgIdx}
-                              href={img}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="h-11 w-11 rounded-md border overflow-hidden bg-muted hover:ring-2 hover:ring-primary/50 transition block"
-                              title="Abrir foto en nueva pestaña"
-                            >
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img src={img} alt={`Foto ${imgIdx + 1}`} className="h-full w-full object-cover" />
-                            </a>
-                          ))}
-                        </div>
-                      )}
-                      {vinculandoIdx === i && (
-                        <div className="mt-2 max-w-md space-y-1">
-                          <BuscadorArticulos
-                            articulos={catalogos.articulos}
-                            familias={catalogos.familias}
-                            alEscoger={(a) => vincularPartida(i, a.id)}
-                          />
-                          <Button variant="ghost" size="sm" onClick={() => setVinculandoIdx(null)}>
-                            Cancelar vínculo
-                          </Button>
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">{p.marcaModeloRef || "—"}</TableCell>
-                    <TableCell className="text-right font-medium whitespace-nowrap">
-                      {p.cantidad} {p.unidad}
-                    </TableCell>
-                    <TableCell className="text-right whitespace-nowrap">{pesos(p.precioRefSinIva)}</TableCell>
-                    {puedeGestionarCompras && (
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Input
-                            className="h-8 w-28 font-mono text-xs"
-                            placeholder="PRD-0000"
-                            value={p.codigoLocal}
-                            disabled={!editablePartidas}
-                            onChange={(e) => cambiarPartida(i, { codigoLocal: e.target.value.trim() })}
-                          />
-                          {editablePartidas && (
-                            <>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="h-8 px-2 text-xs"
-                                onClick={() => setVinculandoIdx(i)}
-                              >
-                                <Link2 className="h-3.5 w-3.5 mr-1" /> Vincular
-                              </Button>
-                              {!p.articuloCatalogo && (
-                                <Button
-                                  type="button"
-                                  variant="secondary"
-                                  size="sm"
-                                  className="h-8 px-2 text-xs"
-                                  onClick={() =>
-                                    setNuevoArticulo({
-                                      indice: i,
-                                      borrador: {
-                                        familia: p.familia,
-                                        nombre: p.descripcion,
-                                        atributos: { ...p.atributos },
-                                        unidad: p.unidad,
-                                        sinonimos: [p.descripcion],
-                                        activo: true,
-                                        codigoLocal: p.codigoLocal,
-                                      },
-                                    })
-                                  }
-                                >
-                                  + Catálogo
-                                </Button>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      </TableCell>
-                    )}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        </CardContent>
-      </Card>
 
       {/* Historial de Eventos */}
       <Card>
@@ -2418,18 +3357,26 @@ function BandejaComprasSection({
   perfil,
   catalogos,
   solicitudes,
+  configAprob,
+  stockAlmacen = [],
   alAbrirSolicitud,
 }: {
   perfil: Perfil;
   catalogos: Catalogos;
   solicitudes: Solicitud[];
+  configAprob?: ConfigAprobaciones;
+  stockAlmacen?: StockAlmacenLite[];
   alAbrirSolicitud: (folio: string) => void;
 }) {
   const { toast } = useToast();
+  const [modoVista, setModoVista] = useState<"kanban" | "lista">("kanban");
+  const [mostrarEspera, setMostrarEspera] = useState(false);
   const [filtro, setFiltro] = useState<FiltroBandeja>("todas");
   const [busqueda, setBusqueda] = useState("");
   const [area, setArea] = useState("");
+  const [proyectoFiltro, setProyectoFiltro] = useState("");
   const [soloUrgentes, setSoloUrgentes] = useState(false);
+  const [soloVencidas, setSoloVencidas] = useState(false);
   const [seleccion, setSeleccion] = useState<Set<string>>(new Set());
   const [exportando, setExportando] = useState(false);
   const [importandoRetorno, setImportandoRetorno] = useState(false);
@@ -2450,7 +3397,12 @@ function BandejaComprasSection({
         });
         return;
       }
-      const { actualizadas, omitidas } = await importarRetornoEstatus(perfil, filas, solicitudes);
+      const { actualizadas, omitidas } = await importarRetornoEstatus(
+        perfil,
+        filas,
+        solicitudes,
+        configAprob
+      );
       const avisos = [...errores, ...omitidas];
       toast({
         title: `Retorno de estatus importado (${actualizadas} actualizada(s))`,
@@ -2469,12 +3421,20 @@ function BandejaComprasSection({
     }
   }
 
-  const lista = useMemo(() => {
-    const f = FILTROS_BANDEJA.find((x) => x.valor === filtro)!;
+  const proyectosUnicos = useMemo(() => {
+    const set = new Set<string>();
+    solicitudes.forEach((s) => {
+      if (s.proyecto?.trim()) set.add(s.proyecto.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "es"));
+  }, [solicitudes]);
+
+  const solicitudesFiltradasBase = useMemo(() => {
     return solicitudes
-      .filter(f.incluye)
       .filter((s) => !area || s.area === area)
+      .filter((s) => !proyectoFiltro || s.proyecto === proyectoFiltro)
       .filter((s) => !soloUrgentes || s.urgencia === "URGENTE")
+      .filter((s) => !soloVencidas || diasVencidaSolicitud(s) > 0)
       .filter(
         (s) =>
           !busqueda.trim() ||
@@ -2482,23 +3442,70 @@ function BandejaComprasSection({
             busqueda,
             [
               s.folioWeb,
+              s.folioSistemaLocal,
               s.solicitante.nombre,
               s.proyecto,
               s.area,
               ...s.partidas.map((p) => p.descripcion),
             ].join(" ")
           ) > 0
-      )
+      );
+  }, [solicitudes, area, proyectoFiltro, soloUrgentes, soloVencidas, busqueda]);
+
+  const kanbanData = useMemo(() => {
+    const porEstacion: Record<string, Solicitud[]> = {
+      solicitud: [],
+      stock: [],
+      cotizando: [],
+      autorizar: [],
+      pago_oc: [],
+      recoleccion: [],
+    };
+    const espera: Solicitud[] = [];
+    const cerradas: Solicitud[] = [];
+
+    for (const s of solicitudesFiltradasBase) {
+      const cat = clasificarEstacionKanban(s, stockAlmacen);
+      if (cat === "espera") espera.push(s);
+      else if (cat === "cerrada") cerradas.push(s);
+      else porEstacion[cat].push(s);
+    }
+
+    const ordenar = (arr: Solicitud[]) =>
+      arr.sort(
+        (a, b) =>
+          Number(b.urgencia === "URGENTE") - Number(a.urgencia === "URGENTE") ||
+          (diasVencidaSolicitud(b) > 0 ? 1 : 0) - (diasVencidaSolicitud(a) > 0 ? 1 : 0) ||
+          (a.fechaRequerida || "").localeCompare(b.fechaRequerida || "") ||
+          b.creadaEn - a.creadaEn
+      );
+
+    Object.keys(porEstacion).forEach((k) => ordenar(porEstacion[k]));
+    ordenar(espera);
+    cerradas.sort((a, b) => b.actualizadaEn - a.actualizadaEn);
+
+    return { porEstacion, espera, cerradas };
+  }, [solicitudesFiltradasBase, stockAlmacen]);
+
+  const lista = useMemo(() => {
+    const f = FILTROS_BANDEJA.find((x) => x.valor === filtro)!;
+    return solicitudesFiltradasBase
+      .filter(f.incluye)
       .sort((a, b) =>
         filtro === "pendientes"
           ? Number(b.urgencia === "URGENTE") - Number(a.urgencia === "URGENTE") ||
             a.fechaRequerida.localeCompare(b.fechaRequerida)
           : b.creadaEn - a.creadaEn
       );
-  }, [solicitudes, filtro, area, busqueda, soloUrgentes]);
+  }, [solicitudesFiltradasBase, filtro]);
 
   const conteo = (f: FiltroBandeja) =>
     solicitudes.filter(FILTROS_BANDEJA.find((x) => x.valor === f)!.incluye).length;
+
+  const totalVencidas = useMemo(
+    () => solicitudes.filter((s) => diasVencidaSolicitud(s) > 0).length,
+    [solicitudes]
+  );
 
   const elegidas = lista.filter((s) => seleccion.has(s.folioWeb));
   const todasMarcadas = lista.length > 0 && elegidas.length === lista.length;
@@ -2530,65 +3537,205 @@ function BandejaComprasSection({
 
   const libres = (s: Solicitud) => s.partidas.filter((p) => !p.codigoLocal).length;
 
-  return (
-    <div className="space-y-4">
-      {/* Tarjetas Visuales del Embudo de Compras */}
-      <div id="tour-embudo-tarjetas" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-        {[
-          { id: "porAprobar" as FiltroBandeja, label: "1. Recibidas / Por Aprobar", desc: "Esperan visto bueno", color: "border-blue-300 bg-blue-50/50 dark:border-blue-900 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300" },
-          { id: "pendientes" as FiltroBandeja, label: "2. Aprobadas / Exportar", desc: "Listas para Compras", color: "border-sky-300 bg-sky-50/50 dark:border-sky-900 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300" },
-          { id: "cotizar" as FiltroBandeja, label: "3. En Cotización", desc: "Comparando proveedores", color: "border-amber-300 bg-amber-50/50 dark:border-amber-900 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300" },
-          { id: "autorizacion" as FiltroBandeja, label: "4. Por Autorizar Gasto", desc: "Según matriz de montos", color: "border-orange-300 bg-orange-50/50 dark:border-orange-900 dark:bg-orange-950/30 text-orange-700 dark:text-orange-300" },
-          { id: "autorizadas" as FiltroBandeja, label: "5. Autorizadas / En OC", desc: "Orden de compra activa", color: "border-emerald-300 bg-emerald-50/50 dark:border-emerald-900 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300" },
-          { id: "cerradas" as FiltroBandeja, label: "6. Entregadas / Cerradas", desc: "Historial finalizado", color: "border-slate-300 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-900/40 text-slate-700 dark:text-slate-300" },
-        ].map((etapa) => {
-          const activo = filtro === etapa.id;
-          return (
-            <button
-              key={etapa.id}
-              type="button"
-              onClick={() => {
-                setFiltro(activo ? "todas" : etapa.id);
-                setSeleccion(new Set());
-              }}
-              className={`text-left rounded-xl border p-3 transition-all ${etapa.color} ${
-                activo ? "ring-2 ring-primary shadow-sm scale-[1.01]" : "hover:opacity-90"
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-tight">{etapa.label}</span>
-                <span className="text-lg font-extrabold">{conteo(etapa.id)}</span>
-              </div>
-              <p className="text-[10px] opacity-80 mt-0.5 truncate">{etapa.desc}</p>
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {FILTROS_BANDEJA.map((f) => (
-            <Button
-              key={f.valor}
-              variant={filtro === f.valor ? "default" : "outline"}
-              size="sm"
-              className="rounded-full h-8 text-xs"
-              onClick={() => {
-                setFiltro(f.valor);
-                setSeleccion(new Set());
-              }}
-            >
-              {f.texto}
-              <span className="ml-1.5 opacity-75">({conteo(f.valor)})</span>
-            </Button>
-          ))}
+  const renderTarjetaKanban = (s: Solicitud, varianteMorada = false) => {
+    const prd = resumenPrdSolicitud(s);
+    const vencidaDias = diasVencidaSolicitud(s);
+    const areaNombre = catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? s.area;
+    return (
+      <button
+        key={s.folioWeb}
+        type="button"
+        onClick={() => alAbrirSolicitud(s.folioWeb)}
+        className={`w-full text-left rounded-xl border bg-card p-3 shadow-xs hover:shadow-md transition-all space-y-2 ${
+          varianteMorada
+            ? "border-purple-200 hover:border-purple-400 dark:border-purple-900"
+            : "border-border hover:border-primary/50"
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[11px] font-bold text-primary">
+                {s.folioSistemaLocal || s.folioWeb}
+              </span>
+              {s.folioSistemaLocal && (
+                <span className="font-mono text-[9.5px] text-muted-foreground">
+                  {s.folioWeb}
+                </span>
+              )}
+              {s.codigoCorporativo && (
+                <span className="font-mono text-[9.5px] px-1 rounded bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                  {s.codigoCorporativo}
+                </span>
+              )}
+            </div>
+            <p className="text-xs font-semibold text-foreground leading-snug mt-0.5 line-clamp-2">
+              {s.proyecto || "Sin proyecto"}
+            </p>
+          </div>
+          {s.urgencia === "URGENTE" && (
+            <Badge variant="destructive" className="text-[9.5px] px-1.5 py-0 shrink-0">
+              Urgente
+            </Badge>
+          )}
         </div>
 
-        <div id="tour-acciones-csv-lote" className="flex flex-wrap items-center gap-2">
+        <div className="text-[11px] text-muted-foreground leading-tight space-y-0.5">
+          <div className="truncate">
+            <span className="font-medium text-foreground/80">Solicita:</span> {s.solicitante.nombre}
+          </div>
+          <div className="truncate">{areaNombre}</div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          <span
+            className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+              prd.sinPrd > 0
+                ? "bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
+                : "bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
+            }`}
+          >
+            {prd.conPrd}/{prd.total} PRD{prd.sinPrd > 0 ? ` · ${prd.sinPrd} sin PRD` : ""}
+          </span>
+
+          {s.autorizacion && (
+            <span className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-foreground">
+              {pesos(s.autorizacion.monto)}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/60 text-[10px]">
+          <span className="truncate text-muted-foreground">{ESTATUS[s.estatus].etiqueta}</span>
+          {vencidaDias > 0 ? (
+            <span className="shrink-0 rounded-md bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300 px-1.5 py-0.5 font-bold">
+              Vencida ({vencidaDias}d)
+            </span>
+          ) : (
+            <span className="shrink-0 text-muted-foreground">
+              Req: {s.fechaRequerida || "—"}
+            </span>
+          )}
+        </div>
+      </button>
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Barra superior de control: Filtros + Vista Kanban/Lista + Acciones CSV */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+          <div className="relative flex-1 min-w-[190px] max-w-xs">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input
+              className="h-9 pl-8 text-xs"
+              placeholder="Buscar folio, nombre, proyecto…"
+              value={busqueda}
+              onChange={(e) => setBusqueda(e.target.value)}
+            />
+          </div>
+          <select
+            className="flex h-9 rounded-md border border-input bg-background px-2.5 py-1 text-xs"
+            value={proyectoFiltro}
+            onChange={(e) => setProyectoFiltro(e.target.value)}
+          >
+            <option value="">Todas las obras</option>
+            {proyectosUnicos.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+          <select
+            className="flex h-9 rounded-md border border-input bg-background px-2.5 py-1 text-xs"
+            value={area}
+            onChange={(e) => setArea(e.target.value)}
+          >
+            <option value="">Todos los deptos.</option>
+            {catalogos.areas.map((a) => (
+              <option key={a.codigo} value={a.codigo}>
+                {a.nombre}
+              </option>
+            ))}
+          </select>
+          <label className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-md border bg-background text-xs cursor-pointer select-none">
+            <Checkbox
+              checked={soloVencidas}
+              onCheckedChange={(v) => setSoloVencidas(Boolean(v))}
+            />
+            <span className={totalVencidas > 0 ? "text-red-700 dark:text-red-400 font-semibold" : ""}>
+              Solo vencidas ({totalVencidas})
+            </span>
+          </label>
+          <Button
+            type="button"
+            variant={soloUrgentes ? "destructive" : "outline"}
+            size="sm"
+            className="h-9 gap-1 text-xs"
+            onClick={() => setSoloUrgentes((v) => !v)}
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            Urgentes ({solicitudes.filter((s) => s.urgencia === "URGENTE").length})
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center rounded-lg border bg-muted/60 p-0.5">
+            <button
+              type="button"
+              onClick={() => setModoVista("kanban")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                modoVista === "kanban"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" /> Kanban
+            </button>
+            <button
+              type="button"
+              onClick={() => setModoVista("lista")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                modoVista === "lista"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <List className="h-3.5 w-3.5" /> Lista
+            </button>
+          </div>
+          {modoVista === "kanban" && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs"
+              onClick={() => {
+                setFiltro("cerradas");
+                setModoVista("lista");
+              }}
+            >
+              Cerradas ({kanbanData.cerradas.length})
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Acciones de Puente CSV v1 <-> Retorno Sistema Local */}
+      <div id="tour-acciones-csv-lote" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/30 px-3 py-2">
+        <div className="text-[11px] text-muted-foreground">
+          <b>Puente con sistema local:</b> exporta el lote <code>CSV v1</code> + PDF o importa el retorno de estatus (<code>SOL-...</code>).
+          {modoVista === "kanban" && (
+            <span className="ml-1">Cambia a <b>Lista</b> para marcar varias solicitudes y exportar en lote.</span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"
             size="sm"
+            className="h-8 text-xs"
             onClick={() =>
               descargar(
                 "Plantilla_Retorno_Estatus.csv",
@@ -2597,7 +3744,7 @@ function BandejaComprasSection({
             }
             title="Descargar plantilla CSV de 6 columnas para retorno de estatus del sistema local"
           >
-            <FileText className="h-4 w-4 mr-1.5" />
+            <FileText className="h-3.5 w-3.5 mr-1.5" />
             Plantilla Retorno CSV
           </Button>
 
@@ -2609,155 +3756,247 @@ function BandejaComprasSection({
               disabled={importandoRetorno}
               onChange={handleImportarRetornoCsv}
             />
-            <span className="inline-flex items-center justify-center rounded-md text-xs font-medium ring-offset-background transition-colors border border-input bg-background hover:bg-accent hover:text-accent-foreground h-9 px-3 cursor-pointer">
+            <span className="inline-flex items-center justify-center rounded-md text-xs font-medium ring-offset-background transition-colors border border-input bg-background hover:bg-accent hover:text-accent-foreground h-8 px-2.5 cursor-pointer">
               {importandoRetorno ? (
-                <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
               ) : (
-                <Upload className="h-4 w-4 mr-1.5" />
+                <Upload className="h-3.5 w-3.5 mr-1.5" />
               )}
               Importar Retorno CSV
             </span>
           </label>
 
-          <Button
-            onClick={handleExportarSeleccion}
-            disabled={!elegidas.length || exportando}
-            size="sm"
-          >
-            {exportando ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Download className="h-4 w-4 mr-1.5" />}
-            Exportar CSV + PDF {elegidas.length ? `(${elegidas.length})` : ""}
-          </Button>
+          {modoVista === "lista" && (
+            <Button
+              onClick={handleExportarSeleccion}
+              disabled={!elegidas.length || exportando}
+              size="sm"
+              className="h-8 text-xs"
+            >
+              {exportando ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <Download className="h-3.5 w-3.5 mr-1.5" />}
+              Exportar CSV + PDF {elegidas.length ? `(${elegidas.length})` : ""}
+            </Button>
+          )}
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <select
-          className="flex h-9 rounded-md border border-input bg-background px-3 py-1 text-sm"
-          value={area}
-          onChange={(e) => setArea(e.target.value)}
-        >
-          <option value="">Todas las áreas</option>
-          {catalogos.areas.map((a) => (
-            <option key={a.codigo} value={a.codigo}>
-              {a.nombre}
-            </option>
-          ))}
-        </select>
-        <Button
-          type="button"
-          variant={soloUrgentes ? "destructive" : "outline"}
-          size="sm"
-          className="h-9 gap-1.5 text-xs"
-          onClick={() => setSoloUrgentes((v) => !v)}
-        >
-          <AlertTriangle className="h-3.5 w-3.5" />
-          Solo Urgentes ({solicitudes.filter((s) => s.urgencia === "URGENTE").length})
-        </Button>
-        <div className="relative flex-1 min-w-[220px] max-w-sm">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            className="h-9 pl-8"
-            placeholder="Buscar folio, solicitante, proyecto, artículo…"
-            value={busqueda}
-            onChange={(e) => setBusqueda(e.target.value)}
-          />
-        </div>
-      </div>
-
-      <div id="tour-tabla-bandeja-compras" className="rounded-md border overflow-x-auto">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-10">
-                <Checkbox
-                  checked={todasMarcadas}
-                  onCheckedChange={() =>
-                    setSeleccion(todasMarcadas ? new Set() : new Set(lista.map((s) => s.folioWeb)))
-                  }
-                />
-              </TableHead>
-              <TableHead>Folio</TableHead>
-              <TableHead>Solicitante / Área</TableHead>
-              <TableHead>Proyecto</TableHead>
-              <TableHead>Artículos</TableHead>
-              <TableHead>Se requiere</TableHead>
-              <TableHead>Enviada</TableHead>
-              <TableHead>Estatus</TableHead>
-              <TableHead className="text-right">Monto Cotizado</TableHead>
-              <TableHead className="text-right">Acción</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {!lista.length ? (
-              <TableRow>
-                <TableCell colSpan={10} className="h-24 text-center text-muted-foreground">
-                  No hay solicitudes en esta vista.
-                </TableCell>
-              </TableRow>
-            ) : (
-              lista.map((s) => (
-                <TableRow key={s.folioWeb}>
-                  <TableCell>
-                    <Checkbox
-                      checked={seleccion.has(s.folioWeb)}
-                      onCheckedChange={() => alternar(s.folioWeb)}
-                    />
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => alAbrirSolicitud(s.folioWeb)}
-                      className="font-mono text-xs font-semibold text-primary hover:underline whitespace-nowrap"
-                    >
-                      {s.folioWeb}
-                    </button>
-                    <div className="text-xs text-muted-foreground">
-                      {s.modalidad === "COTIZACION" ? "Solo cotización" : "Compra"}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <div className="font-medium">{s.solicitante.nombre}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? s.area}
-                    </div>
-                  </TableCell>
-                  <TableCell>{s.proyecto}</TableCell>
-                  <TableCell>
-                    {s.partidas.length}
-                    {libres(s) > 0 && (
-                      <Badge variant="outline" className="ml-2 text-amber-700 border-amber-300 text-[10px]">
-                        {libres(s)} sin PRD
-                      </Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap">
-                    {fechaIso(s.fechaRequerida)}{" "}
-                    {s.urgencia === "URGENTE" && (
-                      <Badge variant="destructive" className="ml-1 text-[10px]">
-                        Urgente
-                      </Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="whitespace-nowrap text-muted-foreground">
-                    {fecha(s.enviadaEn || s.creadaEn)}
-                  </TableCell>
-                  <TableCell>
-                    <EstatusBadge estatus={s.estatus} />
-                  </TableCell>
-                  <TableCell className="text-right font-medium whitespace-nowrap">
-                    {s.autorizacion ? pesos(s.autorizacion.monto) : "—"}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button variant="ghost" size="sm" onClick={() => alAbrirSolicitud(s.folioWeb)}>
-                      <Eye className="h-4 w-4 mr-1" /> Revisar
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))
+      {/* VISTA KANBAN DE 6 ESTACIONES + CARRIL MORADO (SOLO PRESUPUESTO) */}
+      {modoVista === "kanban" ? (
+        <div className="space-y-3">
+          {/* Carril Morado Separado: En Espera / Solo Presupuesto */}
+          <div className="rounded-xl border border-purple-300/90 bg-purple-50/70 dark:border-purple-900 dark:bg-purple-950/25 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setMostrarEspera((v) => !v)}
+              className="w-full flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-left text-xs hover:bg-purple-100/60 dark:hover:bg-purple-950/40 transition-colors"
+            >
+              <span className="text-purple-900 dark:text-purple-200">
+                <b>Carril Morado Separado · En Espera / Solo Presupuesto ({kanbanData.espera.length})</b>
+                <span className="ml-1.5 opacity-80 hidden sm:inline">
+                  — No ensucian las 6 estaciones operativas de compra real.
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1 font-semibold text-purple-800 dark:text-purple-300">
+                {mostrarEspera ? "Ocultar" : "Mostrar"}
+                {mostrarEspera ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </span>
+            </button>
+            {mostrarEspera && (
+              <div className="p-3 pt-1 border-t border-purple-200 dark:border-purple-900/60">
+                {!kanbanData.espera.length ? (
+                  <p className="text-xs text-purple-800/70 dark:text-purple-300/70 py-2">
+                    No hay solicitudes de solo presupuesto en espera.
+                  </p>
+                ) : (
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                    {kanbanData.espera.map((s) => renderTarjetaKanban(s, true))}
+                  </div>
+                )}
+              </div>
             )}
-          </TableBody>
-        </Table>
-      </div>
+          </div>
+
+          {/* 6 Estaciones Operativas Kanban */}
+          <div className="overflow-x-auto pb-2">
+            <div className="grid grid-cols-6 gap-2.5 min-w-[1040px]">
+              {ESTACIONES_KANBAN.map((est) => {
+                const items = kanbanData.porEstacion[est.id] ?? [];
+                const esAutoSaltoStock = est.id === "stock" && items.length === 0;
+                return (
+                  <div
+                    key={est.id}
+                    className={`flex flex-col rounded-xl border border-t-4 ${est.topBorderClass} bg-muted/40 dark:bg-muted/20 min-h-[340px] max-h-[640px]`}
+                  >
+                    <div className="flex items-start justify-between gap-2 px-3 py-2.5 border-b border-border/60 bg-background/70 rounded-t-lg">
+                      <div className="min-w-0">
+                        <div className={`text-xs font-bold leading-tight truncate ${est.headerClass}`}>
+                          {est.titulo}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground truncate">
+                          {est.subtitulo}
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 inline-flex items-center justify-center rounded-full px-2 py-0.5 text-[11px] font-bold ${est.countBadgeClass}`}
+                      >
+                        {items.length}
+                      </span>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto p-2 space-y-2">
+                      {items.length > 0 ? (
+                        items.map((s) => renderTarjetaKanban(s))
+                      ) : esAutoSaltoStock ? (
+                        <div className="h-32 rounded-lg border border-dashed border-cyan-300/80 bg-cyan-50/30 dark:bg-cyan-950/15 flex flex-col items-center justify-center px-3 text-center">
+                          <span className="text-[11px] font-semibold text-cyan-800 dark:text-cyan-300">
+                            Auto-salto activo
+                          </span>
+                          <span className="text-[10px] text-muted-foreground mt-0.5">
+                            (stock = 0)
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="h-24 rounded-lg border border-dashed border-border flex items-center justify-center px-3 text-center text-[11px] text-muted-foreground">
+                          Sin solicitudes en esta estación
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* VISTA LISTA (CON SELECCIÓN MÚLTIPLE PARA EXPORTAR EN LOTE) */
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {FILTROS_BANDEJA.map((f) => (
+              <Button
+                key={f.valor}
+                variant={filtro === f.valor ? "default" : "outline"}
+                size="sm"
+                className="rounded-full h-8 text-xs"
+                onClick={() => {
+                  setFiltro(f.valor);
+                  setSeleccion(new Set());
+                }}
+              >
+                {f.texto}
+                <span className="ml-1.5 opacity-75">({conteo(f.valor)})</span>
+              </Button>
+            ))}
+          </div>
+
+          <div id="tour-tabla-bandeja-compras" className="rounded-md border overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-10">
+                    <Checkbox
+                      checked={todasMarcadas}
+                      onCheckedChange={() =>
+                        setSeleccion(todasMarcadas ? new Set() : new Set(lista.map((s) => s.folioWeb)))
+                      }
+                    />
+                  </TableHead>
+                  <TableHead>Folio</TableHead>
+                  <TableHead>Solicitante / Área</TableHead>
+                  <TableHead>Proyecto</TableHead>
+                  <TableHead>Artículos</TableHead>
+                  <TableHead>Se requiere</TableHead>
+                  <TableHead>Enviada</TableHead>
+                  <TableHead>Estatus</TableHead>
+                  <TableHead className="text-right">Monto Cotizado</TableHead>
+                  <TableHead className="text-right">Acción</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {!lista.length ? (
+                  <TableRow>
+                    <TableCell colSpan={10} className="h-24 text-center text-muted-foreground">
+                      No hay solicitudes en esta vista.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  lista.map((s) => {
+                    const vencidaDias = diasVencidaSolicitud(s);
+                    return (
+                      <TableRow key={s.folioWeb}>
+                        <TableCell>
+                          <Checkbox
+                            checked={seleccion.has(s.folioWeb)}
+                            onCheckedChange={() => alternar(s.folioWeb)}
+                          />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => alAbrirSolicitud(s.folioWeb)}
+                            className="font-mono text-xs font-semibold text-primary hover:underline whitespace-nowrap"
+                          >
+                            {s.folioWeb}
+                          </button>
+                          <div className="text-[11px] text-muted-foreground font-mono">
+                            {s.folioSistemaLocal || (s.modalidad === "COTIZACION" ? "Solo presupuesto" : "Compra")}
+                          </div>
+                          {s.codigoCorporativo && (
+                            <div className="font-mono text-[10px] text-indigo-700 dark:text-indigo-300 mt-0.5">
+                              {s.codigoCorporativo}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-medium">{s.solicitante.nombre}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? s.area}
+                          </div>
+                        </TableCell>
+                        <TableCell>{s.proyecto}</TableCell>
+                        <TableCell>
+                          {s.partidas.length}
+                          {libres(s) > 0 && (
+                            <Badge variant="outline" className="ml-2 text-amber-700 border-amber-300 text-[10px]">
+                              {libres(s)} sin PRD
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          {fechaIso(s.fechaRequerida)}{" "}
+                          {s.urgencia === "URGENTE" && (
+                            <Badge variant="destructive" className="ml-1 text-[10px]">
+                              Urgente
+                            </Badge>
+                          )}
+                          {vencidaDias > 0 && (
+                            <Badge variant="outline" className="ml-1 text-[10px] border-red-300 text-red-700 dark:text-red-400">
+                              Vencida ({vencidaDias}d)
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-muted-foreground">
+                          {fecha(s.enviadaEn || s.creadaEn)}
+                        </TableCell>
+                        <TableCell>
+                          <EstatusBadge estatus={s.estatus} />
+                        </TableCell>
+                        <TableCell className="text-right font-medium whitespace-nowrap">
+                          {s.autorizacion ? pesos(s.autorizacion.monto) : "—"}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button variant="ghost" size="sm" onClick={() => alAbrirSolicitud(s.folioWeb)}>
+                            <Eye className="h-4 w-4 mr-1" /> Revisar
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -2770,7 +4009,7 @@ export function AdministracionSolicitudesPanel({ catalogos }: { catalogos: Catal
   const prdDe = useMemo(() => new Map((codigos ?? []).map((c) => [c.id, c.local])), [codigos]);
   const configAprob = useConfigAprobaciones();
 
-  const [subTab, setSubTab] = useState<"catalogo" | "familias" | "areas_proyectos" | "matriz">("catalogo");
+  const [subTab, setSubTab] = useState<"catalogo" | "familias" | "areas_proyectos" | "matriz" | "ferreterias">("catalogo");
   const [busquedaArt, setBusquedaArt] = useState("");
   const [filtroFam, setFiltroFam] = useState("");
   const [editandoArt, setEditandoArt] = useState<BorradorArticulo | null>(null);
@@ -3009,14 +4248,14 @@ export function AdministracionSolicitudesPanel({ catalogos }: { catalogos: Catal
           size="sm"
           onClick={() => setSubTab("catalogo")}
         >
-          <Package className="h-4 w-4 mr-1.5" /> Catálogo de Artículos ({catalogos.articulos.length})
+          <Package className="h-4 w-4 mr-1.5" /> Catálogo de Solicitudes (PRD) ({catalogos.articulos.length})
         </Button>
         <Button
           variant={subTab === "familias" ? "default" : "outline"}
           size="sm"
           onClick={() => setSubTab("familias")}
         >
-          <Layers className="h-4 w-4 mr-1.5" /> Familias y Atributos ({catalogos.familias.length})
+          <Layers className="h-4 w-4 mr-1.5" /> Familias de Pedidos ({catalogos.familias.length})
         </Button>
         <Button
           variant={subTab === "areas_proyectos" ? "default" : "outline"}
@@ -3032,7 +4271,16 @@ export function AdministracionSolicitudesPanel({ catalogos }: { catalogos: Catal
         >
           <ShieldCheck className="h-4 w-4 mr-1.5" /> Matriz de Montos y Aprobación
         </Button>
+        <Button
+          variant={subTab === "ferreterias" ? "default" : "outline"}
+          size="sm"
+          onClick={() => setSubTab("ferreterias")}
+        >
+          <Store className="h-4 w-4 mr-1.5" /> Ferreterías
+        </Button>
       </div>
+
+      {subTab === "ferreterias" && <PanelAdminFerreterias />}
 
       {subTab === "catalogo" && (
         <div className="space-y-3">
@@ -3760,7 +5008,7 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
         targetTab = esEncargado ? "todas" : "mias";
       }
       if (!loadingProfile) {
-        if (targetTab === "todas" && !esEncargado) {
+        if ((targetTab === "todas" || targetTab === "comparativas") && !esEncargado) {
           targetTab = "mias";
         } else if (targetTab === "aprobaciones" && !tieneAprobaciones) {
           targetTab = "mias";
@@ -3778,6 +5026,66 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
   const areaSolicitudes = useSolicitudesArea(
     usuarioListo && tieneAprobaciones && !esEncargado && !esDireccion(perfil) ? perfil.area : null
   );
+  const [stockAlmacenBandeja, setStockAlmacenBandeja] = useState<StockAlmacenLite[]>([]);
+  const [proveedoresLista, setProveedoresLista] = useState<ProveedorRef[]>([]);
+  const [modalOfertaTab, setModalOfertaTab] = useState(false);
+  const [folioOfertaTab, setFolioOfertaTab] = useState<string>("");
+
+  useEffect(() => {
+    if (!usuarioListo || !esEncargado) {
+      setProveedoresLista([]);
+      return;
+    }
+    return onSnapshot(
+      collection(db, "suppliers"),
+      (snap) => {
+        setProveedoresLista(
+          snap.docs
+            .map((d) => {
+              const x = d.data();
+              return {
+                id: d.id,
+                name: String(x.name || ""),
+                rfc: String(x.rfc || ""),
+                contactPerson: String(x.contactPerson || ""),
+                phone: String(x.phone || ""),
+                email: String(x.email || ""),
+                creditTime: String(x.creditTime || ""),
+                address: String(x.address || ""),
+              };
+            })
+            .sort((a, b) => a.name.localeCompare(b.name))
+        );
+      },
+      () => setProveedoresLista([])
+    );
+  }, [usuarioListo, esEncargado]);
+
+  useEffect(() => {
+    if (!usuarioListo || !esEncargado) {
+      setStockAlmacenBandeja([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      collection(db, "spare_parts"),
+      (snap) => {
+        setStockAlmacenBandeja(
+          snap.docs.map((d) => {
+            const raw = d.data();
+            return {
+              id: d.id,
+              sku: String(raw.sku || ""),
+              barcode: String(raw.barcode || ""),
+              name: String(raw.name || ""),
+              stock: Number(raw.stock ?? 0),
+            };
+          })
+        );
+      },
+      () => setStockAlmacenBandeja([])
+    );
+    return () => unsub();
+  }, [usuarioListo, esEncargado]);
 
   const listaMisSolicitudes = useMemo(
     () => (misSolicitudes.datos ?? []).slice().sort((a, b) => b.creadaEn - a.creadaEn),
@@ -3892,38 +5200,40 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
             </h1>
             <p className="text-sm text-muted-foreground">
               {mode === "config"
-                ? "Visualiza todas las solicitudes de la empresa, normaliza códigos PRD, exporta en lote (CSV y PDF) y administra catálogos."
+                ? "Visualiza todas las solicitudes de la empresa, normaliza códigos PRD, exporta en lote (CSV y PDF) y controla comparativas y entregas."
                 : `Solicita materiales o presupuestos para tus proyectos y consulta su estatus en tiempo real. (${perfil.nombre} · Área: ${perfil.area})`}
             </p>
           </div>
         </div>
 
-        <div id="tour-acciones-guia" className="flex flex-wrap items-center gap-2">
-          <Button
-            id="tour-btn-nueva-solicitud"
-            disabled={bloqueadoFinDeSemana}
-            onClick={() => {
-              if (bloqueadoFinDeSemana) {
-                toast({
-                  title: "Solicitudes bloqueadas en fin de semana",
-                  description: "La creación de solicitudes está disponible únicamente de lunes a viernes.",
-                  variant: "destructive",
-                });
-                return;
+        {(tabActiva === "mias" || tabActiva === "todas") && (
+          <div id="tour-acciones-guia" className="flex flex-wrap items-center gap-2">
+            <Button
+              id="tour-btn-nueva-solicitud"
+              disabled={bloqueadoFinDeSemana}
+              onClick={() => {
+                if (bloqueadoFinDeSemana) {
+                  toast({
+                    title: "Solicitudes bloqueadas en fin de semana",
+                    description: "La creación de solicitudes está disponible únicamente de lunes a viernes.",
+                    variant: "destructive",
+                  });
+                  return;
+                }
+                setVistaActual("nueva");
+              }}
+              className="gap-2"
+              title={
+                bloqueadoFinDeSemana
+                  ? "Bloqueado en fin de semana (disponible de lunes a viernes)"
+                  : "Crear una nueva solicitud de compra"
               }
-              setVistaActual("nueva");
-            }}
-            className="gap-2"
-            title={
-              bloqueadoFinDeSemana
-                ? "Bloqueado en fin de semana (disponible de lunes a viernes)"
-                : "Crear una nueva solicitud de compra"
-            }
-          >
-            <PlusCircle className="h-4 w-4" />
-            {bloqueadoFinDeSemana ? "Bloqueado (Fin de semana)" : "Nueva Solicitud de Compra"}
-          </Button>
-        </div>
+            >
+              <PlusCircle className="h-4 w-4" />
+              {bloqueadoFinDeSemana ? "Bloqueado (Fin de semana)" : "Nueva Solicitud de Compra"}
+            </Button>
+          </div>
+        )}
       </div>
 
       {bloqueadoFinDeSemana && (
@@ -4106,11 +5416,13 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
                   Revisa todas las solicitudes de la empresa, normaliza códigos PRD, exporta en lote el CSV + PDF y registra cotizaciones.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="px-4 pb-4">
                 <BandejaComprasSection
                   perfil={perfil}
                   catalogos={catalogos}
                   solicitudes={todasSolicitudes.datos ?? []}
+                  configAprob={configAprobGlobal?.config}
+                  stockAlmacen={stockAlmacenBandeja}
                   alAbrirSolicitud={(folio) => {
                     setFolioSeleccionado(folio);
                     setVistaActual("detalle");
@@ -4118,6 +5430,167 @@ export function PurchaseRequestManager({ mode = "module" }: { mode?: "module" | 
                 />
               </CardContent>
             </Card>
+          </TabsContent>
+        )}
+
+        {/* PESTAÑA 4: COTIZACIONES DE PROVEEDORES (Cuadro Comparativo Multi-Proveedor) */}
+        {esEncargado && (
+          <TabsContent value="comparativas">
+            {(() => {
+              const enProceso = (todasSolicitudes.datos ?? []).filter((s) =>
+                ["APROBADA", "EXPORTADA", "IMPORTADA", "EN_COMPARATIVA", "EN_AUTORIZACION"].includes(s.estatus)
+              );
+              const solTargetModal = enProceso.find((s) => s.folioWeb === folioOfertaTab) || enProceso[0] || null;
+              return (
+                <Card>
+                  <CardHeader className="pb-3 flex flex-row flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                        <Scale className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <CardTitle className="text-base">Cotizaciones de Proveedores (Comparativas)</CardTitle>
+                        <CardDescription>
+                          Registra ofertas estructuradas (meta: 3 proveedores por solicitud), compara ahorros y genera la Orden de Compra.
+                        </CardDescription>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      className="h-9 text-xs gap-1.5"
+                      disabled={!enProceso.length}
+                      onClick={() => {
+                        setFolioOfertaTab(enProceso[0]?.folioWeb || "");
+                        setModalOfertaTab(true);
+                      }}
+                    >
+                      <PlusCircle className="h-4 w-4" /> Registrar Cotización
+                    </Button>
+                  </CardHeader>
+                  <CardContent>
+                    {!enProceso.length ? (
+                      <div className="py-12 text-center text-sm text-muted-foreground">
+                        No hay solicitudes en etapa de cotización en este momento.
+                      </div>
+                    ) : (
+                      <div className="rounded-md border overflow-x-auto">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Folio</TableHead>
+                              <TableHead>Proyecto / Área</TableHead>
+                              <TableHead>Estatus</TableHead>
+                              <TableHead>Ofertas</TableHead>
+                              <TableHead>Mejor oferta s/IVA</TableHead>
+                              <TableHead>Ganadora</TableHead>
+                              <TableHead className="text-right">Acciones</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {enProceso.map((s) => {
+                              const ofs = s.comparativas ?? [];
+                              const res = resumenComparativa(ofs);
+                              const areaNom = catalogos.areas.find((a) => a.codigo === s.area)?.nombre ?? s.area;
+                              return (
+                                <TableRow key={s.folioWeb}>
+                                  <TableCell className="whitespace-nowrap">
+                                    <div className="font-mono text-xs font-bold text-primary">
+                                      {s.folioSistemaLocal || s.folioWeb}
+                                    </div>
+                                    {s.folioSistemaLocal && (
+                                      <div className="font-mono text-[10px] text-muted-foreground">{s.folioWeb}</div>
+                                    )}
+                                  </TableCell>
+                                  <TableCell>
+                                    <div className="font-medium text-xs">{s.proyecto}</div>
+                                    <div className="text-[11px] text-muted-foreground">{areaNom} · {s.partidas.length} partida(s)</div>
+                                  </TableCell>
+                                  <TableCell>
+                                    <EstatusBadge estatus={s.estatus} />
+                                  </TableCell>
+                                  <TableCell>
+                                    <Badge
+                                      variant="outline"
+                                      className={
+                                        ofs.length >= 3
+                                          ? "border-emerald-400 text-emerald-700 dark:text-emerald-300"
+                                          : ofs.length > 0
+                                          ? "border-amber-400 text-amber-700 dark:text-amber-300"
+                                          : "border-slate-300 text-muted-foreground"
+                                      }
+                                    >
+                                      {ofs.length}/3 ofertas
+                                    </Badge>
+                                  </TableCell>
+                                  <TableCell className="font-bold text-xs whitespace-nowrap">
+                                    <div>{res.mejorMonto !== null ? pesos(res.mejorMonto) : "—"}</div>
+                                    {res.ahorroMxn > 0 && (
+                                      <div className="text-[10px] font-normal text-emerald-700 dark:text-emerald-400">
+                                        Ahorro: {res.ahorroPorcentaje}%
+                                      </div>
+                                    )}
+                                  </TableCell>
+                                  <TableCell className="text-xs max-w-[180px] truncate">
+                                    {res.ganadora ? res.ganadora.proveedor : s.autorizacion?.proveedor || "Pendiente"}
+                                  </TableCell>
+                                  <TableCell className="text-right whitespace-nowrap space-x-1">
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 text-xs gap-1"
+                                      onClick={() => {
+                                        setFolioOfertaTab(s.folioWeb);
+                                        setModalOfertaTab(true);
+                                      }}
+                                    >
+                                      <PlusCircle className="h-3.5 w-3.5" /> Oferta
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 text-xs gap-1.5"
+                                      onClick={() => {
+                                        setFolioSeleccionado(s.folioWeb);
+                                        setVistaActual("detalle");
+                                      }}
+                                    >
+                                      <Scale className="h-3.5 w-3.5" /> Comparar
+                                    </Button>
+                                  </TableCell>
+                                </TableRow>
+                              );
+                            })}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    )}
+                  </CardContent>
+
+                  <ModalCotizacionProveedor
+                    open={modalOfertaTab}
+                    onOpenChange={setModalOfertaTab}
+                    solicitud={solTargetModal}
+                    solicitudesDisponibles={enProceso}
+                    onChangeSolicitud={setFolioOfertaTab}
+                    proveedores={proveedoresLista}
+                    registradoPor={perfil.nombre}
+                    onSave={async (sol, oferta) => {
+                      const prev = sol.comparativas ?? [];
+                      await guardarComparativas(
+                        perfil,
+                        sol,
+                        [...prev, oferta],
+                        `Agregó oferta de ${oferta.proveedor} (${pesos(oferta.montoSinIva)} sin IVA)`
+                      );
+                      toast({
+                        title: "Cotización registrada",
+                        description: `${oferta.proveedor} añadida a ${sol.folioSistemaLocal || sol.folioWeb}.`,
+                      });
+                    }}
+                  />
+                </Card>
+              );
+            })()}
           </TabsContent>
         )}
 

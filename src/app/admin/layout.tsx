@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useState, useEffect, Suspense } from "react";
-import { Home, Briefcase, FileText, Users, ShoppingCart, ShoppingBag, Truck, User, LogOut, Menu, Wrench, Package, Calendar, AreaChart, DollarSign, ClipboardList, Settings, ChevronDown, CheckCircle2, Layers, Bell, X } from "lucide-react";
+import { Home, Briefcase, FileText, Users, ShoppingCart, ShoppingBag, Truck, User, LogOut, Menu, Wrench, Package, Calendar, AreaChart, DollarSign, ClipboardList, Settings, ChevronDown, CheckCircle2, Layers, Bell, X, Car, FileCode2, Scale, FileSignature } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -240,6 +240,7 @@ function AdminLayoutInner({
     const salesLinks = [
         { href: "/admin/quotes", label: "Cotizaciones", icon: FileText, id: "quotes" },
         { href: "/admin/clients", label: "Clientes", icon: Users, id: "clients" },
+        { href: "/admin/services", label: "Servicios", icon: Wrench, id: "services" },
     ].filter(link => hasAccess(link.id));
 
     const operacionesLinks = [
@@ -266,13 +267,13 @@ function AdminLayoutInner({
 
     const purchasesLinks = [
         {
-            href: "/admin/solicitudes-compra?tab=mias",
+            href: "/admin/solicitudes-compra?tab=todas",
             basePath: "/admin/solicitudes-compra",
-            tab: "mias",
-            label: "Solicitar Compra",
-            icon: ShoppingBag,
-            id: "purchase_requests",
-            show: hasPurchaseRequestsAccess,
+            tab: "todas",
+            label: "Bandeja de Compras",
+            icon: Layers,
+            id: "purchase_requests_bandeja",
+            show: isEncargadoCompras,
         },
         {
             href: "/admin/solicitudes-compra?tab=aprobaciones",
@@ -284,20 +285,70 @@ function AdminLayoutInner({
             show: isAprobadorCompras,
         },
         {
-            href: "/admin/solicitudes-compra?tab=todas",
+            href: "/admin/solicitudes-compra?tab=comparativas",
             basePath: "/admin/solicitudes-compra",
-            tab: "todas",
-            label: "Bandeja de Compras",
-            icon: Layers,
-            id: "purchase_requests_bandeja",
+            tab: "comparativas",
+            label: "Cotizaciones de proveedores",
+            icon: Scale,
+            id: "purchase_requests_comparativas",
             show: isEncargadoCompras,
         },
+        {
+            href: "/admin/purchase-orders",
+            label: "Órdenes de compra",
+            icon: ShoppingCart,
+            id: "purchase_orders",
+            show: hasAccess("purchase_orders") || isEncargadoCompras,
+        },
+        {
+            href: "/admin/comprobantes",
+            label: "Registro de comprobantes",
+            icon: FileCode2,
+            id: "comprobantes_xml",
+            show: isEncargadoCompras || hasAccess("comprobantes"),
+        },
+        {
+            href: "/admin/solicitudes-compra?tab=mias",
+            basePath: "/admin/solicitudes-compra",
+            tab: "mias",
+            label: "Solicitar Compra",
+            icon: ShoppingBag,
+            id: "purchase_requests",
+            show: hasPurchaseRequestsAccess,
+        },
+    ].filter((link) => link.show);
+
+    const catalogsControlLinks = [
         {
             href: "/admin/suppliers",
             label: "Proveedores",
             icon: Truck,
             id: "suppliers",
-            show: hasAccess("suppliers"),
+            show: hasAccess("suppliers") || isEncargadoCompras,
+        },
+        {
+            href: "/admin/contratos",
+            label: "Contratos",
+            icon: FileSignature,
+            id: "contratos",
+            show: userProfile?.role === "admin" || isEncargadoCompras || hasAccess("contratos"),
+        },
+        {
+            href: "/admin/catalogos",
+            label: "Catálogos y Reglas",
+            icon: Settings,
+            id: "catalogos_compras",
+            show: userProfile?.role === "admin" || isEncargadoCompras,
+        },
+    ].filter((link) => link.show);
+
+    const flotillaLinks = [
+        {
+            href: "/admin/flotilla",
+            label: "Flotilla Vehicular",
+            icon: Car,
+            id: "flotilla",
+            show: userProfile?.role === "admin" || isEncargadoCompras || hasAccess("flotilla"),
         },
     ].filter((link) => link.show);
     
@@ -313,7 +364,6 @@ function AdminLayoutInner({
         isEncargadoCompras;
 
     const warehouseLinks = [
-        { href: "/admin/services", label: "Servicios", icon: Wrench, id: "services", show: hasAccess("services") },
         {
             href: "/admin/spare-parts",
             label: "Inventario / Refacciones",
@@ -341,6 +391,8 @@ function AdminLayoutInner({
         ...cobranzaLinks,
         ...purchasesLinks,
         ...warehouseLinks,
+        ...catalogsControlLinks,
+        ...flotillaLinks,
         ...toolsLinks,
         ...(hasAccess(adminControlLink.id) ? [adminControlLink] : [])
     ];
@@ -371,6 +423,8 @@ function AdminLayoutInner({
             { title: "Cobranza", links: cobranzaLinks },
             { title: "Compras", links: purchasesLinks },
             { title: "Almacenes", links: warehouseLinks },
+            { title: "Catálogos y Control", links: catalogsControlLinks },
+            { title: "Flotilla", links: flotillaLinks },
             { title: "Herramientas", links: toolsLinks },
         ];
         const activeGroup = groups.find((g) => g.links.some((l) => isLinkActive(l)));
@@ -386,13 +440,13 @@ function AdminLayoutInner({
             <Link
                 href={link.href}
                 className={cn(
-                    "flex items-center gap-3 rounded-lg px-3 py-2 transition-all hover:text-primary",
+                    "flex items-center gap-3 rounded-lg px-3 py-2 text-left leading-tight transition-all hover:text-primary",
                     active ? "bg-muted text-primary font-semibold" : "text-muted-foreground",
                     isMobile && `gap-4 rounded-xl text-foreground hover:text-foreground ${active ? "bg-muted text-primary font-semibold" : ""}`
                 )}
             >
-                <link.icon className={isMobile ? "h-5 w-5" : "h-4 w-4"} />
-                {link.label}
+                <link.icon className={cn("shrink-0", isMobile ? "h-5 w-5" : "h-4 w-4")} />
+                <span className="text-left">{link.label}</span>
             </Link>
         );
     };
@@ -460,6 +514,8 @@ function AdminLayoutInner({
                 <NavGroup title="Cobranza" links={cobranzaLinks} />
                 <NavGroup title="Compras" links={purchasesLinks} />
                 <NavGroup title="Almacenes" links={warehouseLinks} />
+                <NavGroup title="Catálogos y Control" links={catalogsControlLinks} />
+                <NavGroup title="Flotilla" links={flotillaLinks} />
                 <NavGroup title="Herramientas" links={toolsLinks} />
                 </nav>
             </div>
@@ -496,6 +552,8 @@ function AdminLayoutInner({
                             <NavGroup title="Cobranza" links={cobranzaLinks} isMobile={true} />
                             <NavGroup title="Compras" links={purchasesLinks} isMobile={true} />
                             <NavGroup title="Almacenes" links={warehouseLinks} isMobile={true} />
+                            <NavGroup title="Catálogos y Control" links={catalogsControlLinks} isMobile={true} />
+                            <NavGroup title="Flotilla" links={flotillaLinks} isMobile={true} />
                             <NavGroup title="Herramientas" links={toolsLinks} isMobile={true} />
                             {hasAccess(adminControlLink.id) && (
                                 <div className="pt-2 mt-2 border-t">

@@ -71,6 +71,7 @@ import { ColumnDef, flexRender, getCoreRowModel, useReactTable, getFilteredRowMo
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { intentarReservarCodigoCorporativo } from "@/lib/codificacion-corporativa";
 import { useAuth } from "@/hooks/use-auth";
 import { errorEmitter } from "@/lib/error-emitter";
 import { FirestorePermissionError } from "@/lib/errors";
@@ -173,7 +174,13 @@ const clientSchema = z.object({
   changelog: z.array(z.any()).default([]),
 });
 
-export type Client = z.infer<typeof clientSchema> & { id: string, createdAt: any };
+export type Client = z.infer<typeof clientSchema> & {
+  id: string;
+  createdAt: any;
+  codigoCorporativo?: string;
+  claveNumerica?: string;
+  empresa?: "LBF" | "CLF";
+};
 
 export function ClientManager() {
   const { user, isLoading: authIsLoading } = useAuth();
@@ -291,7 +298,18 @@ export function ClientManager() {
             }));
         }
     } else {
-        const clientData = { ...finalData, createdAt: serverTimestamp() };
+        const codCorp = await intentarReservarCodigoCorporativo(db, "CLI", { empresa: "LBF" });
+        const clientData = {
+          ...finalData,
+          createdAt: serverTimestamp(),
+          ...(codCorp
+            ? {
+                codigoCorporativo: codCorp.codigoCorporativo,
+                claveNumerica: codCorp.claveNumerica,
+                empresa: codCorp.empresa,
+              }
+            : {}),
+        };
         const clientsCollection = collection(db, "clients");
         try {
             await addDoc(clientsCollection, clientData);
@@ -322,7 +340,20 @@ export function ClientManager() {
   }, [toast]);
   
   const columns: ColumnDef<Client>[] = useMemo(() => [
-      { accessorKey: "name", header: "Nombre o Razón Social" },
+      {
+        accessorKey: "name",
+        header: "Nombre o Razón Social",
+        cell: ({ row }) => (
+          <div className="space-y-0.5">
+            <span className="font-medium text-foreground block">{row.original.name}</span>
+            {row.original.codigoCorporativo && (
+              <Badge variant="outline" className="font-mono text-[10px] px-1.5 py-0 border-indigo-300 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300">
+                {row.original.codigoCorporativo}
+              </Badge>
+            )}
+          </div>
+        ),
+      },
       { 
         accessorKey: "status", 
         header: "Estatus",

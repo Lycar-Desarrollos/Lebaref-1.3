@@ -2,7 +2,10 @@
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useRouter } from "next/navigation";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
+import { calcularEstadisticasUnidad, evaluarAlertasVehiculo, type VehiculoFlotilla } from "@/lib/flotilla-utils";
+import { validarComprobanteFiscal, type ComprobanteXml } from "@/lib/cfdi-xml-parser";
+import { calcularEstadoContrato, type ContratoCorporativo } from "@/lib/contratos-utils";
 import { db } from "@/lib/firebase";
 import type { User as FirebaseUser } from "firebase/auth";
 import * as XLSX from "xlsx";
@@ -426,6 +429,9 @@ export function LebarefAiPanel({
         if (d === "suppliers") {
           return cap.isAdmin || cap.hasSuppliers || cap.purchasesScope === "encargado";
         }
+        if (d === "flotilla") return cap.hasFlotilla;
+        if (d === "comprobantes") return cap.hasComprobantes;
+        if (d === "contratos") return cap.hasContratos;
         if (d === "usersDirectory") return cap.isAdmin;
         return false;
       };
@@ -631,6 +637,12 @@ export function LebarefAiPanel({
                     ? String(s.solicitante.nombre)
                     : undefined,
                   partidasCount: Array.isArray(s.partidas) ? s.partidas.length : 0,
+                  folioSistemaLocal: s.folioSistemaLocal ? String(s.folioSistemaLocal) : undefined,
+                  fechaRequerida: s.fechaRequerida ? String(s.fechaRequerida) : undefined,
+                  modalidad: s.modalidad ? String(s.modalidad) : undefined,
+                  sinPrdCount: Array.isArray(s.partidas)
+                    ? s.partidas.filter((p) => !p.codigoLocal?.trim()).length
+                    : 0,
                 })),
               };
               domainLoadedAtRef.current.solicitudes = Date.now();
@@ -775,6 +787,125 @@ export function LebarefAiPanel({
         );
       }
 
+      if (toFetch.includes("flotilla") && cap.hasFlotilla) {
+        tasks.push(
+          (async () => {
+            try {
+              const snap = await getDoc(doc(db, "config", "flotilla_vehiculos"));
+              const raw = snap.exists() ? ((snap.data()?.vehiculos || []) as VehiculoFlotilla[]) : [];
+              const vehs = Array.isArray(raw) ? raw : [];
+              const alertas = vehs.flatMap((v) =>
+                evaluarAlertasVehiculo(v).map((a) => ({
+                  codigo: v.codigoCorporativo || v.economico,
+                  economico: v.economico,
+                  placas: v.placas,
+                  label: a.label,
+                  severidad: a.severidad,
+                  detalle: a.detalle,
+                }))
+              );
+              nextSnap.flotilla = {
+                total: vehs.length,
+                activas: vehs.filter((v) => v.estatus === "ACTIVA").length,
+                tallerOTramite: vehs.filter((v) => v.estatus === "TALLER" || v.estatus === "EN_TRAMITE").length,
+                gastoTotal: vehs.reduce((s, v) => s + calcularEstadisticasUnidad(v).gastoTotal, 0),
+                alertas,
+                unidades: vehs.slice(0, 20).map((v) => ({
+                  codigoCorporativo: v.codigoCorporativo,
+                  claveNumerica: v.claveNumerica,
+                  economico: v.economico,
+                  placas: v.placas,
+                  marcaModelo: `${v.marca} ${v.modelo} ${v.anio}`.trim(),
+                  estatus: v.estatus,
+                  kilometraje: v.kilometraje || 0,
+                  responsable: v.responsable,
+                })),
+              };
+              domainLoadedAtRef.current.flotilla = Date.now();
+            } catch {}
+          })()
+        );
+      }
+
+      if (toFetch.includes("comprobantes") && cap.hasComprobantes) {
+        tasks.push(
+          (async () => {
+            try {
+              const snap = await getDoc(doc(db, "config", "comprobantes_xml"));
+              const raw = snap.exists() ? ((snap.data()?.items || []) as ComprobanteXml[]) : [];
+              const list = Array.isArray(raw) ? raw : [];
+              const pend = list.filter((x) => x.estatus === "PENDIENTE");
+              const val = list.filter((x) => x.estatus === "VALIDADO");
+              const pag = list.filter((x) => x.estatus === "PAGADO");
+              const sum = (arr: ComprobanteXml[]) => arr.reduce((s, x) => s + Number(x.total || 0), 0);
+              nextSnap.comprobantes = {
+                total: list.length,
+                pendientes: pend.length,
+                pendientesMonto: sum(pend),
+                validados: val.length,
+                validadosMonto: sum(val),
+                pagados: pag.length,
+                pagadosMonto: sum(pag),
+                ppdCount: list.filter((x) => (x.metodoPago || "").toUpperCase() === "PPD").length,
+                alertasCount: list.filter((x) => validarComprobanteFiscal(x).length > 0).length,
+                recientes: list
+                  .slice()
+                  .sort((a, b) => (b.creadoEn || 0) - (a.creadoEn || 0))
+                  .slice(0, 8)
+                  .map((x) => ({
+                    codigoCorporativo: x.codigoCorporativo,
+                    folio: [x.serie, x.folio].filter(Boolean).join("-") || "S/F",
+                    proveedor: x.nombreEmisor,
+                    total: Number(x.total || 0),
+                    estatus: x.estatus,
+                    metodoPago: x.metodoPago,
+                    fechaVencimiento: x.fechaVencimiento,
+                  })),
+              };
+              domainLoadedAtRef.current.comprobantes = Date.now();
+            } catch {}
+          })()
+        );
+      }
+
+      if (toFetch.includes("contratos") && cap.hasContratos) {
+        tasks.push(
+          (async () => {
+            try {
+              const snap = await getDoc(doc(db, "config", "contratos_corporativos"));
+              const raw = snap.exists() ? ((snap.data()?.items || []) as ContratoCorporativo[]) : [];
+              const list = Array.isArray(raw) ? raw : [];
+              const enriched = list.map((c) => {
+                const est = calcularEstadoContrato(c);
+                return {
+                  codigoCorporativo: c.codigoCorporativo,
+                  empresa: c.empresa,
+                  titulo: c.titulo,
+                  contraparte: c.contraparte,
+                  tipo: c.tipo,
+                  monto: Number(c.monto || 0),
+                  moneda: c.moneda || "MXN",
+                  fechaFin: c.fechaFin || "",
+                  estatusEfectivo: est.estatusEfectivo,
+                  diasRestantes: est.diasRestantes,
+                };
+              });
+              nextSnap.contratos = {
+                total: enriched.length,
+                vigentes: enriched.filter((x) => x.estatusEfectivo === "VIGENTE").length,
+                porVencer: enriched.filter((x) => x.estatusEfectivo === "POR_VENCER").length,
+                vencidos: enriched.filter((x) => x.estatusEfectivo === "VENCIDO").length,
+                montoTotal: enriched
+                  .filter((x) => x.estatusEfectivo !== "CANCELADO")
+                  .reduce((s, x) => s + x.monto, 0),
+                lista: enriched.slice(0, 12),
+              };
+              domainLoadedAtRef.current.contratos = Date.now();
+            } catch {}
+          })()
+        );
+      }
+
       if (toFetch.includes("usersDirectory") && cap.isAdmin) {
         tasks.push(
           (async () => {
@@ -838,9 +969,15 @@ export function LebarefAiPanel({
     const list: string[] = [];
 
     if (pathname.includes("/solicitudes-compra") || pathname.includes("/purchase-orders")) {
-      if (cap.canApprovePurchases) list.push("¿Qué tengo por aprobar hoy?");
-      list.push("Material listo en almacén");
-      list.push("Resumen de mi día");
+      if (cap.canApprovePurchases) {
+        list.push("Tablero Kanban de compras");
+        list.push("¿Qué solicitudes están vencidas?");
+        list.push("Solicitudes sin código PRD");
+      } else {
+        list.push("Material listo en almacén");
+        list.push("Mis solicitudes de compra");
+        list.push("Resumen de mi día");
+      }
       return list.slice(0, 3);
     }
     if (pathname.includes("/spare-parts") && cap.inventoryScope !== "none") {

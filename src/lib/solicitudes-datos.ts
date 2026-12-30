@@ -18,6 +18,7 @@ import {
   type WriteBatch,
 } from "firebase/firestore";
 import { db } from "./firebase";
+import { formatearClaveNumerica, formatearFolioDocumento } from "./codificacion-corporativa";
 import {
   AREAS_SEMILLA,
   ARTICULOS_SEMILLA,
@@ -36,6 +37,7 @@ import {
   type Familia,
   type MotivoEscalamiento,
   type NivelAutorizacion,
+  type OfertaProveedor,
   type Partida,
   type Perfil,
   type Proyecto,
@@ -374,12 +376,18 @@ export async function crearSolicitud(perfil: Perfil, datos: DatosSolicitudForm, 
     const c = await tx.get(refContador);
     const n = (c.exists() ? ((c.data().ultimo as number) ?? 0) : 0) + 1;
     const folio = `WEB-${anio}-${String(n).padStart(5, "0")}`;
+    const empresa = "LBF" as const;
+    const codigoCorporativo = formatearFolioDocumento("SOL", empresa, anio, n);
+    const claveNumerica = formatearClaveNumerica("SOL", n);
     const ahora = Date.now();
     const estatus: Estatus = enviar ? "ENVIADA" : "BORRADOR";
     const s: Solicitud = {
       ...datos,
       version: 1,
       folioWeb: folio,
+      codigoCorporativo,
+      claveNumerica,
+      empresa,
       solicitanteUid: perfil.uid,
       solicitante: { nombre: perfil.nombre, correo: perfil.correo, telefono: perfil.telefono },
       estatus,
@@ -426,6 +434,29 @@ export async function cancelarSolicitud(perfil: Perfil, s: Solicitud, motivo: st
     actualizadaEn: Date.now(),
   });
   agregarEvento(b, s.folioWeb, perfil, "Canceló la solicitud", s.estatus, "CANCELADA", motivo);
+  await b.commit();
+}
+
+export async function guardarComparativas(
+  perfil: Perfil,
+  s: Solicitud,
+  comparativas: OfertaProveedor[],
+  comentario = ""
+) {
+  const b = writeBatch(db);
+  b.update(doc(db, "solicitudes", s.folioWeb), {
+    comparativas,
+    actualizadaEn: Date.now(),
+  });
+  agregarEvento(
+    b,
+    s.folioWeb,
+    perfil,
+    "Actualizó comparativa de proveedores",
+    null,
+    null,
+    comentario || `${comparativas.length} oferta(s) registrada(s)`
+  );
   await b.commit();
 }
 
@@ -477,7 +508,11 @@ export async function exportarLote(perfil: Perfil, lote: Solicitud[], catalogos:
 
 export async function devolverSolicitud(perfil: Perfil, s: Solicitud, motivo: string) {
   const b = writeBatch(db);
-  b.update(doc(db, "solicitudes", s.folioWeb), { estatus: "BORRADOR", actualizadaEn: Date.now() });
+  b.update(doc(db, "solicitudes", s.folioWeb), {
+    estatus: "BORRADOR",
+    motivoRechazo: motivo,
+    actualizadaEn: Date.now(),
+  });
   agregarEvento(b, s.folioWeb, perfil, "Devolvió la solicitud para corrección", s.estatus, "BORRADOR", motivo);
   await b.commit();
 }
@@ -654,11 +689,16 @@ export async function registrarEventoSurtidoAlmacen(
 export async function importarRetornoEstatus(
   perfil: Perfil,
   filas: FilaRetornoEstatus[],
-  solicitudesActuales: Solicitud[]
+  solicitudesActuales: Solicitud[],
+  config?: ConfigAprobaciones
 ): Promise<{ actualizadas: number; omitidas: string[] }> {
   const mapa = new Map(solicitudesActuales.map((s) => [s.folioWeb, s]));
   const omitidas: string[] = [];
   let actualizadas = 0;
+  // Si el gerente tiene monto libre (o umbrales en $0), el retorno CSV del sistema local
+  // fluye directo sin exigir formulario previo de autorización en el portal.
+  const modoMontoLibre =
+    !config || config.gerenteMontoLibre !== false || (config.umbralCompras ?? 0) <= 0;
 
   for (let i = 0; i < filas.length; i += 200) {
     const b = writeBatch(db);
@@ -671,8 +711,9 @@ export async function importarRetornoEstatus(
         omitidas.push(`Línea ${f.renglonArchivo} (${f.folioWeb}): No existe la solicitud en el portal.`);
         continue;
       }
-      // Regla Pág. 8 Contrato v1: Sin autorización no se puede marcar OC (ni Entregada) en compras
+      // Regla Contrato v1: Solo exigir autorización previa si Dirección activó topes > $0 en matriz
       const requiereAutorizacionPrevia =
+        !modoMontoLibre &&
         s.modalidad === "COMPRA" &&
         (f.estatus === "OC_PARCIAL" || f.estatus === "OC_GENERADA" || f.estatus === "ENTREGADA");
       const tieneAutorizacion =
@@ -684,7 +725,7 @@ export async function importarRetornoEstatus(
 
       if (requiereAutorizacionPrevia && !tieneAutorizacion) {
         omitidas.push(
-          `Línea ${f.renglonArchivo} (${f.folioWeb}): No se puede pasar a ${f.estatus} porque la compra aún no está AUTORIZADA.`
+          `Línea ${f.renglonArchivo} (${f.folioWeb}): No se puede pasar a ${f.estatus} porque la compra aún no está AUTORIZADA (tope activo en matriz).`
         );
         continue;
       }

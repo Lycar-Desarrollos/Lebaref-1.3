@@ -59,6 +59,11 @@ import * as XLSX from "xlsx";
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, runTransaction, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { LOGO_BASE64 } from "@/lib/logo-base64";
+import {
+  dibujarCode128EnPdf,
+  reservarSiguienteCodigoCorporativo,
+  type EmpresaCorporativa,
+} from "@/lib/codificacion-corporativa";
 import { Badge } from "../ui/badge";
 import { useAuth } from "@/hooks/use-auth";
 import { errorEmitter } from "@/lib/error-emitter";
@@ -101,12 +106,22 @@ export type PurchaseOrder = {
   iva: number;
   total: number;
   userId: string;
+  // Campos enriquecidos (opcionales, 100% retrocompatibles)
+  codigoCorporativo?: string; // ej. ODC-LBF-2026-00001
+  claveNumerica?: string; // ej. "1500001"
+  empresa?: EmpresaCorporativa;
+  solicitudFolio?: string;
+  projectOrCostCenter?: string;
+  deliveryLocation?: string;
+  receiverContact?: string;
+  currency?: string;
 };
 
 type UserProfile = {
   role: 'admin' | 'employee';
   userCode: string;
   purchaseOrderCounter: number;
+  permissions?: Record<string, boolean>;
 };
 
 export const generatePurchaseOrderPDFDoc = (po: Partial<PurchaseOrder> & { items: PurchaseOrderItem[] }, quotes: Quote[] = []): jsPDF => {
@@ -127,6 +142,10 @@ export const generatePurchaseOrderPDFDoc = (po: Partial<PurchaseOrder> & { items
     const poDate = po.date ? new Date(po.date.replace(/-/g, '\/')).toLocaleDateString('es-MX', {timeZone: 'UTC'}) : 'N/A';
     doc.text(`FECHA: ${poDate}`, pageWidth - pageMargin, 28, { align: 'right' });
     doc.text(`ORDEN DE COMPRA NO.: ${poNumber}`, pageWidth - pageMargin, 32, { align: 'right' });
+    if (po.codigoCorporativo) {
+      doc.text(`FOLIO CORPORATIVO: ${po.codigoCorporativo}${po.claveNumerica ? ` (${po.claveNumerica})` : ''}`, pageWidth - pageMargin, 36, { align: 'right' });
+    }
+    dibujarCode128EnPdf(doc, po.codigoCorporativo || poNumber, pageMargin, 28.5, 50, 7.5, true);
 
     // Addresses
     autoTable(doc, {
@@ -142,7 +161,7 @@ export const generatePurchaseOrderPDFDoc = (po: Partial<PurchaseOrder> & { items
             ]
         ],
         theme: 'plain',
-        startY: 40,
+        startY: 42,
         tableWidth: 'auto',
         margin: { left: pageMargin, right: pageMargin }
     });
@@ -158,12 +177,22 @@ export const generatePurchaseOrderPDFDoc = (po: Partial<PurchaseOrder> & { items
     autoTable(doc, {
         startY: (doc as any).lastAutoTable.finalY + 5,
         ...justifyHooks,
-        body: [[
+        body: [
+          [
             { content: `COTIZACIÓN:\n${quoteDisplay}`},
             { content: `TIPO DE PAGO:\n${po.tipoPago || 'N/A'}`},
             { content: `DÍAS DE CRÉDITO:\n${po.diasCredito || '0'}`},
             { content: `FECHA APROX ENTREGA:\n${paymentDueDate}`},
-        ]],
+          ],
+          ...(po.solicitudFolio || po.projectOrCostCenter || po.deliveryLocation || po.receiverContact || po.currency
+            ? [[
+                { content: `SOLICITUD:\n${po.solicitudFolio || 'N/A'}` },
+                { content: `PROYECTO / OBRA:\n${po.projectOrCostCenter || 'N/A'}` },
+                { content: `LUGAR ENTREGA:\n${po.deliveryLocation || 'N/A'}` },
+                { content: `RECIBE / MONEDA:\n${[po.receiverContact, po.currency || 'MXN'].filter(Boolean).join(' · ')}` },
+              ]]
+            : []),
+        ],
         theme: 'grid',
         styles: { fontSize: 7, cellPadding: 2, halign: 'center' },
         margin: { left: pageMargin, right: pageMargin },
@@ -273,12 +302,20 @@ const downloadExcel = (po: PurchaseOrder) => {
 
     const poData = [
       ["Orden de Compra:", poId],
+      ["Código Corporativo (v0.1):", po.codigoCorporativo || ''],
+      ["Clave Numérica:", po.claveNumerica || ''],
+      ["Empresa:", po.empresa || 'LBF'],
       ["Proveedor:", po.supplierName],
       ["Fecha:", po.date ? new Date(po.date.replace(/-/g, '\/')).toLocaleDateString('es-MX', {timeZone: 'UTC'}) : ''],
       ["Fecha de Pago:", paymentDueDate],
       ["Estado:", po.status],
       ["Tipo de Pago:", po.tipoPago || ''],
       ["Días de Crédito:", po.diasCredito || '0'],
+      ["Solicitud Vinculada:", po.solicitudFolio || ''],
+      ["Proyecto / Obra:", po.projectOrCostCenter || ''],
+      ["Lugar de Entrega:", po.deliveryLocation || ''],
+      ["Persona que Recibe:", po.receiverContact || ''],
+      ["Moneda:", po.currency || 'MXN'],
     ];
 
     const ws = XLSX.utils.aoa_to_sheet(poData);
@@ -339,10 +376,53 @@ export function PurchaseOrderManager() {
   const [filter, setFilter] = useState("");
   const { toast } = useToast();
   const [isFormOpen, setIsFormOpen] = useState(false);
-  const [selectedPO, setSelectedPO] = useState<PurchaseOrder | null>(null);
+  const [selectedPO, setSelectedPO] = useState<Partial<PurchaseOrder> | null>(null);
   const [sorting, setSorting] = useState<SortingState>([{ id: 'date', desc: true }]);
   const [date, setDate] = useState<DateRange | undefined>(undefined);
-  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([])
+  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
+
+  // Detectar ?prefill=1 desde Cuadro Comparativo sin usar useSearchParams() (evita fallos de prerender)
+  useEffect(() => {
+    if (typeof window === "undefined" || !userProfile) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("prefill") !== "1") return;
+    try {
+      const raw = sessionStorage.getItem("lebaref_po_prefill");
+      if (!raw) return;
+      sessionStorage.removeItem("lebaref_po_prefill");
+      const p = JSON.parse(raw);
+      const isCredit = p.condicionesPago && !String(p.condicionesPago).toLowerCase().includes("contado");
+      const diasMatch = /\d+/.exec(String(p.condicionesPago || ""));
+      const details = [
+        p.supplierName,
+        p.rfc ? `RFC: ${p.rfc}` : "",
+        p.address || "",
+        p.telefono ? `Tel: ${p.telefono}` : "",
+        p.correo ? `Correo: ${p.correo}` : "",
+      ].filter(Boolean).join("\n");
+      setSelectedPO({
+        supplierId: p.supplierId || "",
+        supplierName: p.supplierName || "",
+        supplierDetails: details,
+        solicitudFolio: p.solicitudFolio || "",
+        projectOrCostCenter: p.proyecto || "",
+        deliveryLocation: p.deliveryLocation || "",
+        receiverContact: p.receiverContact || "",
+        currency: p.moneda || "MXN",
+        tipoPago: isCredit ? "Crédito" : "Contado",
+        diasCredito: isCredit && diasMatch ? diasMatch[0] : "0",
+        iva: typeof p.ivaPorcentaje === "number" ? p.ivaPorcentaje : 16,
+        discountPercentage: Number(p.discountPercentage) || 0,
+        items: Array.isArray(p.items) ? p.items : [],
+        observations: p.observations || "",
+        status: "Borrador",
+      });
+      setIsFormOpen(true);
+      window.history.replaceState({}, "", window.location.pathname);
+    } catch {
+      // Ignorar payload inválido
+    }
+  }, [userProfile]);
 
   useEffect(() => {
     if (authIsLoading) return;
@@ -386,21 +466,30 @@ export function PurchaseOrderManager() {
         setIsLoading(false);
     });
 
-    const qQuotes = collection(db, "quotes");
-    const unsubscribeQuotes = onSnapshot(qQuotes, (snapshot) => {
-        const quotesData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Quote));
-        setQuotes(quotesData);
-    }, (error) => {
-        errorEmitter.emit('permission-error', new FirestorePermissionError({
-            path: 'quotes',
-            operation: 'list',
-        }));
-    });
-
+    const perms = (userProfile as any).permissions || {};
+    const canReadQuotes =
+      userProfile.role === "admin" ||
+      Boolean(perms.quotes || perms.projects || perms.reports || perms.accounts_receivable);
+    let unsubscribeQuotes: (() => void) | null = null;
+    if (canReadQuotes) {
+      const qQuotes = collection(db, "quotes");
+      unsubscribeQuotes = onSnapshot(
+        qQuotes,
+        (snapshot) => {
+          const quotesData = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() } as Quote));
+          setQuotes(quotesData);
+        },
+        () => {
+          setQuotes([]);
+        }
+      );
+    } else {
+      setQuotes([]);
+    }
 
     return () => {
       unsubscribe();
-      unsubscribeQuotes();
+      if (unsubscribeQuotes) unsubscribeQuotes();
     };
   }, [user, userProfile, isProfileLoading, toast]);
 
@@ -424,11 +513,20 @@ export function PurchaseOrderManager() {
   const handleSave = useCallback(async (poData: any) => {
     if (!user) return;
     try {
-        if (selectedPO) { 
+        if (selectedPO?.id) { 
             const poRef = doc(db, "purchase_orders", selectedPO.id);
-            await updateDoc(poRef, poData);
+            const payloadUpd = {
+              ...poData,
+              ...(selectedPO.codigoCorporativo ? { codigoCorporativo: selectedPO.codigoCorporativo } : {}),
+              ...(selectedPO.claveNumerica ? { claveNumerica: selectedPO.claveNumerica } : {}),
+            };
+            await updateDoc(poRef, payloadUpd);
             toast({ title: "Orden de Compra Actualizada", description: `La orden para ${poData.supplierName} ha sido actualizada.` });
-        } else { 
+        } else {
+            const empresa: EmpresaCorporativa = poData.empresa === "CLF" ? "CLF" : "LBF";
+            const anio = Number((poData.date || "").slice(0, 4)) || new Date().getFullYear();
+            const reserva = await reservarSiguienteCodigoCorporativo(db, "ODC", { empresa, anio });
+            let createdPoNum = "";
             await runTransaction(db, async (transaction) => {
                 if (!user) throw new Error("User not authenticated");
                 const userDocRef = doc(db, "users", user.uid);
@@ -441,14 +539,24 @@ export function PurchaseOrderManager() {
                 const newPoCounter = (userData.purchaseOrderCounter || 0) + 1;
                 const userCode = userData.userCode || "00";
         
-                const newPoNumber = `OC${userCode}-${String(newPoCounter).padStart(4, '0')}`;
+                createdPoNum = `OC${userCode}-${String(newPoCounter).padStart(4, '0')}`;
                 
                 transaction.update(userDocRef, { purchaseOrderCounter: newPoCounter });
             
                 const newPoRef = doc(collection(db, "purchase_orders"));
-                transaction.set(newPoRef, { ...poData, purchaseOrderNumber: newPoNumber, userId: user.uid });
+                transaction.set(newPoRef, {
+                  ...poData,
+                  empresa,
+                  codigoCorporativo: reserva.codigoCorporativo,
+                  claveNumerica: reserva.claveNumerica,
+                  purchaseOrderNumber: createdPoNum,
+                  userId: user.uid,
+                });
             });
-            toast({ title: "Orden de Compra Creada", description: `Una nueva orden ha sido creada.` });
+            toast({
+              title: "Orden de Compra Creada",
+              description: `${createdPoNum} · ${reserva.codigoCorporativo} (${reserva.claveNumerica}).`,
+            });
         }
         setIsFormOpen(false);
         setSelectedPO(null);
@@ -494,9 +602,16 @@ export function PurchaseOrderManager() {
             rowB.original.purchaseOrderNumber
           ),
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-semibold text-foreground whitespace-nowrap">
-            {row.original.purchaseOrderNumber || 'N/A'}
-          </span>
+          <div className="whitespace-nowrap">
+            <span className="font-mono text-xs font-semibold text-foreground block">
+              {row.original.purchaseOrderNumber || 'N/A'}
+            </span>
+            {row.original.codigoCorporativo && (
+              <span className="font-mono text-[10px] font-medium text-primary block">
+                {row.original.codigoCorporativo}
+              </span>
+            )}
+          </div>
         ),
       },
       { accessorKey: "supplierName", header: "Proveedor" },
@@ -626,13 +741,46 @@ export function PurchaseOrderManager() {
     onGlobalFilterChange: setFilter,
   });
 
+  const poKpis = useMemo(() => {
+    const borrador = purchaseOrders.filter((p) => p.status === "Borrador").length;
+    const enCurso = purchaseOrders.filter((p) => p.status === "Enviada" || p.status === "Recibida Parcialmente").length;
+    const recibidas = purchaseOrders.filter((p) => p.status === "Recibida").length;
+    const montoTotal = purchaseOrders.reduce((s, p) => s + (Number(p.total) || 0), 0);
+    return { total: purchaseOrders.length, borrador, enCurso, recibidas, montoTotal };
+  }, [purchaseOrders]);
+
   if (isLoading || authIsLoading || isProfileLoading) {
     return <div className="flex justify-center"><Loader2 className="h-8 w-8 animate-spin" /></div>
   }
 
   return (
-    <div>
-      <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="rounded-xl border bg-muted/40 p-3">
+          <div className="text-[11px] font-semibold text-muted-foreground">Total OCs</div>
+          <div className="text-2xl font-bold">{poKpis.total}</div>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-slate-50/60 dark:border-slate-800 dark:bg-slate-900/40 p-3">
+          <div className="text-[11px] font-semibold text-muted-foreground">Borradores</div>
+          <div className="text-2xl font-bold">{poKpis.borrador}</div>
+        </div>
+        <div className="rounded-xl border border-amber-200 bg-amber-50/50 dark:border-amber-900 dark:bg-amber-950/20 p-3">
+          <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">Enviadas / Parciales</div>
+          <div className="text-2xl font-bold text-amber-900 dark:text-amber-100">{poKpis.enCurso}</div>
+        </div>
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 dark:border-emerald-900 dark:bg-emerald-950/20 p-3">
+          <div className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">Recibidas</div>
+          <div className="text-2xl font-bold text-emerald-900 dark:text-emerald-100">{poKpis.recibidas}</div>
+        </div>
+        <div className="rounded-xl border border-sky-200 bg-sky-50/50 dark:border-sky-900 dark:bg-sky-950/20 p-3">
+          <div className="text-[11px] font-semibold text-sky-800 dark:text-sky-300">Monto Comprometido</div>
+          <div className="text-base font-bold text-sky-900 dark:text-sky-100 truncate">
+            ${poKpis.montoTotal.toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap justify-between items-center gap-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
             <Input
               placeholder="Buscar por ID o proveedor..."
@@ -795,6 +943,7 @@ export function PurchaseOrderManager() {
         onSave={handleSave}
         purchaseOrder={selectedPO}
         userRole={userProfile?.role}
+        userPermissions={userProfile?.permissions}
         user={user}
         purchaseOrders={purchaseOrders}
       />

@@ -31,7 +31,7 @@ import { PdfPreviewDialog } from "@/components/ui/pdf-preview-dialog";
 import { formatStandardDocumentText, type PdfTextAlign, type PdfFontStyle } from "@/lib/pdf-text-utils";
 import { generatePurchaseOrderPDFDoc, type PurchaseOrder } from "@/components/admin/purchase-order-manager";
 import { useToast } from "@/hooks/use-toast";
-import { collection, onSnapshot } from "firebase/firestore";
+import { collection, onSnapshot, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { Command, CommandInput, CommandEmpty, CommandGroup, CommandItem, CommandList } from "@/components/ui/command";
@@ -63,6 +63,12 @@ const poFormSchema = z.object({
   status: z.enum(["Borrador", "Enviada", "Recibida Parcialmente", "Recibida"]), 
   items: z.array(poItemSchema).min(1, "Debe agregar al menos un ítem."),
   quoteId: z.string().optional(),
+  solicitudFolio: z.string().optional(),
+  projectOrCostCenter: z.string().optional(),
+  deliveryLocation: z.string().optional(),
+  receiverContact: z.string().optional(),
+  currency: z.string().optional(),
+  empresa: z.enum(["LBF", "CLF"]).optional(),
   tipoPago: z.string().optional(),
   diasCredito: z.string().optional(),
   paymentDueDate: z.string().optional(),
@@ -81,6 +87,7 @@ interface PurchaseOrderFormProps {
   onSave: (po: any) => void;
   purchaseOrder: Partial<PurchaseOrder> | null;
   userRole?: 'admin' | 'employee';
+  userPermissions?: Record<string, boolean>;
   user?: User | null;
   purchaseOrders: PurchaseOrder[];
 }
@@ -108,18 +115,25 @@ const defaultValues: POFormValues = {
   items: [],
   iva: 16,
   quoteId: "",
-  tipoPago: "",
-  diasCredito: "",
+  solicitudFolio: "",
+  projectOrCostCenter: "",
+  deliveryLocation: "Almacén Central LEBAREF",
+  receiverContact: "",
+  currency: "MXN",
+  empresa: "LBF",
+  tipoPago: "Contado",
+  diasCredito: "0",
   observations: "",
   observationsAlign: "justify",
   observationsFontStyle: "normal",
   discountPercentage: 0,
 };
 
-export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder, userRole, user, purchaseOrders }: PurchaseOrderFormProps) {
+export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder, userRole, userPermissions, user, purchaseOrders }: PurchaseOrderFormProps) {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [spareParts, setSpareParts] = useState<SparePart[]>([]);
   const [quotes, setQuotes] = useState<Quote[]>([]);
+  const [solicitudesCat, setSolicitudesCat] = useState<any[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSupplierComboboxOpen, setIsSupplierComboboxOpen] = useState(false);
   const [isItemComboboxOpen, setIsItemComboboxOpen] = useState(false);
@@ -135,33 +149,68 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
   const isAdmin = userRole === 'admin';
 
   useEffect(() => {
+    if (!isOpen) return;
     const qSuppliers = collection(db, "suppliers");
     const unsubSuppliers = onSnapshot(qSuppliers, (snapshot) => {
         setSuppliers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Supplier)));
-    }, (error) => {
-        errorEmitter.emit('permission-error', new FirestorePermissionError({ path: 'suppliers', operation: 'list' }));
+    }, () => {
+        setSuppliers([]);
     });
     
     const qParts = collection(db, "spare_parts");
     const unsubParts = onSnapshot(qParts, (snapshot) => {
         setSpareParts(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as SparePart)));
-    }, (error) => {
-        errorEmitter.emit('permission-error', new FirestorePermissionError({ path: 'spare_parts', operation: 'list' }));
+    }, () => {
+        setSpareParts([]);
     });
 
-    const qQuotes = collection(db, "quotes");
-    const unsubQuotes = onSnapshot(qQuotes, (snapshot) => {
-        setQuotes(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Quote)));
-    }, (error) => {
-        errorEmitter.emit('permission-error', new FirestorePermissionError({ path: 'quotes', operation: 'list' }));
-    });
+    const qQuotes = isAdmin
+      ? collection(db, "quotes")
+      : user?.uid
+      ? query(collection(db, "quotes"), where("userId", "==", user.uid))
+      : null;
+    const unsubQuotes = qQuotes
+      ? onSnapshot(
+          qQuotes,
+          (snapshot) => {
+            setQuotes(snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() } as Quote)));
+          },
+          () => {
+            setQuotes([]);
+          }
+        )
+      : () => {};
+
+    const canReadSol =
+      isAdmin ||
+      Boolean(
+        userPermissions?.purchase_requests_encargado ||
+          userPermissions?.purchase_requests_all ||
+          userPermissions?.purchase_requests_director ||
+          userPermissions?.purchase_requests_direccion
+      );
+    const unsubSol = canReadSol
+      ? onSnapshot(
+          collection(db, "solicitudes"),
+          (snap) => {
+            setSolicitudesCat(
+              snap.docs
+                .map((d) => ({ id: d.id, ...d.data() }))
+                .filter((s: any) => !["BORRADOR", "CANCELADA", "RECHAZADA"].includes(s.estatus))
+                .sort((a: any, b: any) => String(b.folioWeb || "").localeCompare(String(a.folioWeb || "")))
+            );
+          },
+          () => setSolicitudesCat([])
+        )
+      : () => setSolicitudesCat([]);
 
     return () => {
         unsubSuppliers();
         unsubParts();
         unsubQuotes();
+        unsubSol();
     };
-  }, []);
+  }, [isOpen, isAdmin, user?.uid, userPermissions]);
 
   const form = useForm<POFormValues>({
     resolver: zodResolver(poFormSchema),
@@ -417,10 +466,78 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
                 )} />
               </div>
               
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 border p-4 rounded-lg">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 border p-4 rounded-lg">
+                    <FormField control={form.control} name="solicitudFolio" render={({ field }) => (
+                        <FormItem className="sm:col-span-2">
+                            <FormLabel>Solicitud de Compra Vinculada (WEB / SOL)</FormLabel>
+                            <div className="flex gap-2">
+                              <select
+                                className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-xs font-mono"
+                                value={field.value || ""}
+                                onChange={(e) => field.onChange(e.target.value)}
+                              >
+                                <option value="">Ninguna</option>
+                                {solicitudesCat.map((sol: any) => (
+                                  <option key={sol.folioWeb} value={sol.folioWeb}>
+                                    {sol.folioSistemaLocal ? `${sol.folioSistemaLocal} (${sol.folioWeb})` : sol.folioWeb} · {sol.proyecto}
+                                  </option>
+                                ))}
+                              </select>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-10 shrink-0 text-xs"
+                                disabled={!field.value}
+                                onClick={() => {
+                                  const sol = solicitudesCat.find((s: any) => s.folioWeb === field.value);
+                                  if (!sol) return;
+                                  form.setValue("projectOrCostCenter", sol.proyecto || "");
+                                  form.setValue("deliveryLocation", sol.direccionEntrega || sol.lugarEntrega || "Almacén Central LEBAREF");
+                                  form.setValue("receiverContact", sol.personaRecibe || sol.solicitante?.nombre || "");
+                                  const gan = Array.isArray(sol.comparativas)
+                                    ? sol.comparativas.find((o: any) => o.seleccionada) || sol.comparativas[0]
+                                    : null;
+                                  if (gan) {
+                                    const sup = suppliers.find((sp) => sp.id === gan.supplierId || sp.name.toLowerCase() === String(gan.proveedor || "").toLowerCase());
+                                    if (sup) {
+                                      handleSupplierSelect(sup);
+                                    } else {
+                                      form.setValue("supplierName", gan.proveedor || "");
+                                      form.setValue("supplierDetails", `${gan.proveedor || ""}\nRFC: ${gan.rfc || ""}\nTel: ${gan.telefono || ""}\nCorreo: ${gan.correo || ""}`);
+                                    }
+                                    if (gan.moneda) form.setValue("currency", gan.moneda);
+                                    if (typeof gan.ivaPorcentaje === "number") form.setValue("iva", gan.ivaPorcentaje);
+                                    if (Array.isArray(gan.partidasCotizadas) && gan.partidasCotizadas.length > 0) {
+                                      form.setValue("items", gan.partidasCotizadas.map((pc: any) => ({
+                                        description: pc.descripcion || "",
+                                        unit: pc.unidad || "PZA",
+                                        quantity: Number(pc.cantidad) || 1,
+                                        price: Number(pc.precioUnitario) || 0,
+                                      })));
+                                      toast({ title: "Solicitud y comparativa cargadas", description: `${gan.proveedor} · ${gan.partidasCotizadas.length} partida(s).` });
+                                      return;
+                                    }
+                                  }
+                                  if (Array.isArray(sol.partidas) && sol.partidas.length > 0) {
+                                    form.setValue("items", sol.partidas.map((pt: any) => ({
+                                      description: `${pt.codigoLocal ? `[${pt.codigoLocal}] ` : ""}${pt.descripcion || ""}`,
+                                      unit: pt.unidad || "PZA",
+                                      quantity: Number(pt.cantidad) || 1,
+                                      price: Number(pt.precioRefSinIva) || 0,
+                                    })));
+                                    toast({ title: "Partidas cargadas desde solicitud", description: `${sol.partidas.length} partida(s) importada(s).` });
+                                  }
+                                }}
+                              >
+                                Cargar partidas
+                              </Button>
+                            </div>
+                        </FormItem>
+                    )} />
                     <FormField control={form.control} name="quoteId" render={({ field }) => (
-                        <FormItem>
-                            <FormLabel>Cotización Vinculada</FormLabel>
+                        <FormItem className="sm:col-span-2">
+                            <FormLabel>Cotización de Venta Vinculada</FormLabel>
                             <Select onValueChange={(value) => field.onChange(value === 'none' ? '' : value)} value={field.value || 'none'}>
                                 <FormControl><SelectTrigger><SelectValue placeholder="Seleccionar cotización..." /></SelectTrigger></FormControl>
                                 <SelectContent>
@@ -435,14 +552,32 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
                             <FormMessage />
                         </FormItem>
                     )} />
-                    <FormField name="tipoPago" control={form.control} render={({ field }) => (<FormItem><FormLabel>Tipo de Pago</FormLabel><FormControl><Input {...field} readOnly disabled /></FormControl></FormItem>)} />
-                    <FormField name="diasCredito" control={form.control} render={({ field }) => (<FormItem><FormLabel>Días de Crédito</FormLabel><FormControl><Input {...field} readOnly disabled /></FormControl></FormItem>)} />
+                    <FormField name="tipoPago" control={form.control} render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Tipo de Pago</FormLabel>
+                        <Select onValueChange={field.onChange} value={field.value || "Contado"}>
+                          <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
+                          <SelectContent>
+                            <SelectItem value="Contado">Contado</SelectItem>
+                            <SelectItem value="Crédito">Crédito</SelectItem>
+                            <SelectItem value="Transferencia">Transferencia</SelectItem>
+                            <SelectItem value="Anticipo 50% / 50%">Anticipo 50% / 50%</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </FormItem>
+                    )} />
+                    <FormField name="diasCredito" control={form.control} render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Días de Crédito</FormLabel>
+                        <FormControl><Input inputMode="numeric" placeholder="0" {...field} value={field.value || "0"} /></FormControl>
+                      </FormItem>
+                    )} />
                     <FormField
                         name="paymentDueDate"
                         control={form.control}
                         render={({ field }) => (
                             <FormItem>
-                                <FormLabel>Fecha de Pago</FormLabel>
+                                <FormLabel>Fecha de Pago / Entrega</FormLabel>
                                 <FormControl>
                                     <Input type="date" {...field} value={field.value || ''} />
                                 </FormControl>
@@ -450,6 +585,53 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
                             </FormItem>
                         )}
                     />
+                    <FormField name="currency" control={form.control} render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Moneda</FormLabel>
+                        <Select onValueChange={field.onChange} value={field.value || "MXN"}>
+                          <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
+                          <SelectContent>
+                            <SelectItem value="MXN">MXN</SelectItem>
+                            <SelectItem value="USD">USD</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </FormItem>
+                    )} />
+                    <FormField name="projectOrCostCenter" control={form.control} render={({ field }) => (
+                      <FormItem className="sm:col-span-2">
+                        <FormLabel>Proyecto / Centro de Costos</FormLabel>
+                        <FormControl><Input placeholder="Ej. Hospital Regional / USO-INTERNO" {...field} value={field.value || ""} /></FormControl>
+                      </FormItem>
+                    )} />
+                    <FormField name="deliveryLocation" control={form.control} render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Lugar de Entrega</FormLabel>
+                        <FormControl><Input placeholder="Almacén Central / Obra" {...field} value={field.value || ""} /></FormControl>
+                      </FormItem>
+                    )} />
+                    <FormField name="receiverContact" control={form.control} render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Persona que Recibe</FormLabel>
+                        <FormControl><Input placeholder="Nombre de contacto" {...field} value={field.value || ""} /></FormControl>
+                      </FormItem>
+                    )} />
+                    <FormField name="empresa" control={form.control} render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Empresa (Codificación v0.1)</FormLabel>
+                        <Select onValueChange={field.onChange} value={field.value || "LBF"}>
+                          <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
+                          <SelectContent>
+                            <SelectItem value="LBF">LBF — LEBAREF</SelectItem>
+                            <SelectItem value="CLF">CLF</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </FormItem>
+                    )} />
+                    <div className="sm:col-span-3 flex items-center text-[11px] text-muted-foreground rounded-md border bg-muted/30 px-3 py-2">
+                      {purchaseOrder?.codigoCorporativo
+                        ? <>Folio corporativo inmutable: <b className="font-mono ml-1 text-foreground">{purchaseOrder.codigoCorporativo}</b> ({purchaseOrder.claveNumerica || "—"})</>
+                        : <>Al guardar se asignará automáticamente el folio corporativo equivalente <b className="font-mono ml-1 text-foreground">ODC-{form.watch("empresa") || "LBF"}-{(form.watch("date") || new Date().toISOString()).slice(0, 4)}-NNNNN</b> (Familia 15 · ODC).</>}
+                    </div>
               </div>
 
               {/* Barra General de Formato y Acomodo del Documento (Fija arriba al desplazarse) */}
@@ -598,6 +780,14 @@ export function PurchaseOrderForm({ isOpen, onOpenChange, onSave, purchaseOrder,
                 paymentDueDate: vals.paymentDueDate || formatDate(new Date()),
                 status: vals.status || "Borrador",
                 quoteId: vals.quoteId || "",
+                solicitudFolio: vals.solicitudFolio || "",
+                projectOrCostCenter: vals.projectOrCostCenter || "",
+                deliveryLocation: vals.deliveryLocation || "",
+                receiverContact: vals.receiverContact || "",
+                currency: vals.currency || "MXN",
+                empresa: vals.empresa || "LBF",
+                codigoCorporativo: purchaseOrder?.codigoCorporativo,
+                claveNumerica: purchaseOrder?.claveNumerica,
                 tipoPago: vals.tipoPago || "",
                 diasCredito: vals.diasCredito || "",
                 items: (vals.items || []).map((it) => ({

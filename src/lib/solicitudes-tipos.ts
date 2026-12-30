@@ -289,9 +289,48 @@ export interface Partida {
   codigoLocal: string;
 }
 
+export interface PartidaCotizadaOferta {
+  descripcion: string;
+  cantidad: number;
+  unidad: string;
+  precioUnitario: number;
+}
+
+export interface OfertaProveedor {
+  id: string;
+  proveedor: string;
+  rfc?: string;
+  montoSinIva: number;
+  tiempoEntrega: string;
+  condicionesPago: string;
+  garantia: string;
+  referencia: string;
+  notas: string;
+  seleccionada?: boolean;
+  registradaPor: string;
+  registradaEn: number;
+  // Campos enriquecidos (opcionales, 100% retrocompatibles)
+  supplierId?: string;
+  contacto?: string;
+  telefono?: string;
+  correo?: string;
+  moneda?: "MXN" | "USD";
+  tipoCambio?: number;
+  ivaPorcentaje?: number;
+  flete?: number;
+  descuentoPorcentaje?: number;
+  montoTotalConIva?: number;
+  vigencia?: string;
+  disponibilidad?: "EN_STOCK" | "SOBRE_PEDIDO" | "IMPORTACION";
+  partidasCotizadas?: PartidaCotizadaOferta[];
+}
+
 export interface Solicitud {
   version: 1;
   folioWeb: string;
+  codigoCorporativo?: string;
+  claveNumerica?: string;
+  empresa?: "LBF" | "CLF";
   modalidad: Modalidad;
   area: string;
   solicitanteUid: string;
@@ -311,6 +350,7 @@ export interface Solicitud {
   motivoCancelacion: string;
   motivoRechazo?: string;
   autorizacion?: Autorizacion | null;
+  comparativas?: OfertaProveedor[];
   partidas: Partida[];
   creadaEn: number;
   actualizadaEn: number;
