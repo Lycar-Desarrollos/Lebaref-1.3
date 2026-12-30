@@ -1735,98 +1735,6 @@ function ModalFormularioArticulo({
 
 // ---------- Vista Detalle y Revisión de una Solicitud ----------
 
-function BarraFlujo4x4({ s }: { s: Solicitud }) {
-  const ordenPortal: Estatus[] = ["BORRADOR", "ENVIADA", "APROBADA", "EXPORTADA"];
-  const ordenLocal: Estatus[] = ["IMPORTADA", "EN_COMPARATIVA", "OC_GENERADA", "ENTREGADA"];
-  const indiceGlobal: Partial<Record<Estatus, number>> = {
-    BORRADOR: 0,
-    ENVIADA: 1,
-    APROBADA: 2,
-    EXPORTADA: 3,
-    IMPORTADA: 4,
-    EN_COMPARATIVA: 5,
-    EN_AUTORIZACION: 5,
-    AUTORIZADA: 5,
-    OC_PARCIAL: 6,
-    OC_GENERADA: 6,
-    LISTO_ALMACEN: 6,
-    ENTREGADA: 7,
-  };
-  const actualIdx = indiceGlobal[s.estatus] ?? 0;
-  const etiquetas: Record<string, { label: string; sub: string }> = {
-    BORRADOR: { label: "Borrador", sub: "solicitante" },
-    ENVIADA: { label: "Enviada", sub: "¿Aprueba?" },
-    APROBADA: { label: "Aprobada", sub: "Compras revisa" },
-    EXPORTADA: { label: "Exportada", sub: "CSV en lote" },
-    IMPORTADA: { label: "Importada", sub: s.folioSistemaLocal || "folio SOL" },
-    EN_COMPARATIVA: { label: "En comparativa", sub: "cotizando" },
-    OC_GENERADA: { label: "OC generada", sub: s.estatus === "LISTO_ALMACEN" ? "listo en almacén" : "o parcial" },
-    ENTREGADA: { label: "Entregada", sub: "cierra solicitud" },
-  };
-  const esCancelada = s.estatus === "CANCELADA" || s.estatus === "RECHAZADA";
-
-  const renderPaso = (st: Estatus, idx: number, esLocal: boolean) => {
-    const done = !esCancelada && actualIdx > idx;
-    const current = !esCancelada && (
-      actualIdx === idx ||
-      (st === "EN_COMPARATIVA" && ["EN_AUTORIZACION", "AUTORIZADA"].includes(s.estatus)) ||
-      (st === "OC_GENERADA" && ["OC_PARCIAL", "LISTO_ALMACEN"].includes(s.estatus))
-    );
-    const info = etiquetas[st];
-    return (
-      <div
-        key={st}
-        className={`flex-1 min-w-[96px] rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
-          current
-            ? esLocal
-              ? "border-sky-600 bg-sky-50 text-sky-900 dark:bg-sky-950/50 dark:text-sky-100 ring-1 ring-sky-500/40"
-              : "border-[#1E3E62] bg-[#1E3E62]/10 text-[#1E3E62] dark:bg-blue-950/50 dark:text-blue-100 ring-1 ring-[#1E3E62]/30"
-            : done
-            ? "border-emerald-300 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200"
-            : "border-border bg-muted/30 text-muted-foreground"
-        }`}
-      >
-        <div className="text-[10.5px] font-bold leading-tight whitespace-nowrap">{info.label}</div>
-        <div className="text-[9.5px] opacity-80 truncate">{info.sub}</div>
-      </div>
-    );
-  };
-
-  return (
-    <div className="space-y-2">
-      <div className="rounded-xl border bg-card p-3 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
-          <span>Fase 1 · En el portal (4 estatus)</span>
-          {esCancelada && (
-            <Badge variant="destructive" className="text-[10px]">
-              {ESTATUS[s.estatus].etiqueta}
-            </Badge>
-          )}
-          <span>Fase 2 · Sistema local (retorno CSV)</span>
-        </div>
-        <div className="flex flex-wrap lg:flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
-          {ordenPortal.map((st, i) => renderPaso(st, i, false))}
-          <div className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-full bg-sky-700 text-white text-[10px] font-bold">
-            <span>CSV v1</span>
-            <ArrowRight className="h-3 w-3" />
-          </div>
-          {ordenLocal.map((st, i) => renderPaso(st, i + 4, true))}
-        </div>
-      </div>
-
-      {s.estatus === "BORRADOR" && s.motivoRechazo && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 px-3.5 py-2.5 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2">
-          <RotateCcw className="h-4 w-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
-          <div>
-            <b>Devuelta para corrección:</b> {s.motivoRechazo}{" "}
-            <span className="opacity-80">— Edita lo necesario y vuelve a enviarla.</span>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function DetalleYRevisionSolicitud({
   s,
   perfil,
@@ -2389,8 +2297,15 @@ function DetalleYRevisionSolicitud({
         </div>
       </div>
 
-      {/* Mapa Visual del Flujo 4 + 4 (En el Portal -> CSV v1 -> Sistema Local) */}
-      <BarraFlujo4x4 s={s} />
+      {s.estatus === "BORRADOR" && s.motivoRechazo && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 px-3.5 py-2.5 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2">
+          <RotateCcw className="h-4 w-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
+          <div>
+            <b>Devuelta para corrección:</b> {s.motivoRechazo}{" "}
+            <span className="opacity-80">— Edita lo necesario y vuelve a enviarla.</span>
+          </div>
+        </div>
+      )}
 
       {/* Datos Generales (Siempre al principio al abrir el folio) */}
       <Card>
@@ -2431,10 +2346,12 @@ function DetalleYRevisionSolicitud({
             <span className="text-xs text-muted-foreground block">Aprobada por</span>
             <span className="font-medium">{s.aprobadaPor || "—"}</span>
           </div>
-          <div>
-            <span className="text-xs text-muted-foreground block">Folio Sistema Local</span>
-            <span className="font-mono font-medium">{s.folioSistemaLocal || "—"}</span>
-          </div>
+          {puedeGestionarCompras && (
+            <div>
+              <span className="text-xs text-muted-foreground block">Folio Sistema Local</span>
+              <span className="font-mono font-medium">{s.folioSistemaLocal || "—"}</span>
+            </div>
+          )}
           {s.urgencia === "URGENTE" && (
             <div className="sm:col-span-2 lg:col-span-4">
               <span className="text-xs text-destructive font-semibold block">Justificación de urgencia</span>
