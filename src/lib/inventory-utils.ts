@@ -7,6 +7,7 @@ import { collection, doc, runTransaction } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { LOGO_BASE64 } from "@/lib/logo-base64";
 import { getAutoTableJustifyHooks } from "@/lib/pdf-text-utils";
+import { construirUrlVerificacionFolio } from "@/lib/verificador-folios";
 
 export type InventoryRole = "viewer" | "coordinator" | "manager";
 
@@ -333,7 +334,7 @@ export async function generarValeMovimientoPDFDoc(
   // Código QR del folio
   try {
     const qrDataUrl = await QRCode.toDataURL(
-      `${mov.folio}|${mov.type}|${mov.projectOrOt || "ALMACEN"}`,
+      construirUrlVerificacionFolio(mov.folio),
       { margin: 0, width: 140 }
     );
     doc.addImage(qrDataUrl, "PNG", ancho - m - 19, 7, 19, 19);

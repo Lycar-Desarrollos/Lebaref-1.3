@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useState, useEffect, Suspense } from "react";
-import { Home, Briefcase, FileText, Users, ShoppingCart, ShoppingBag, Truck, User, LogOut, Menu, Wrench, Package, Calendar, AreaChart, DollarSign, ClipboardList, Settings, ChevronDown, CheckCircle2, Layers, Bell, X, Car, FileCode2, Scale, FileSignature } from "lucide-react";
+import { Home, Briefcase, FileText, Users, ShoppingCart, ShoppingBag, Truck, User, LogOut, Menu, Wrench, Package, Calendar, AreaChart, DollarSign, ClipboardList, Settings, ChevronDown, CheckCircle2, Layers, Bell, X, Car, FileCode2, Scale, FileSignature, QrCode } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -374,9 +374,10 @@ function AdminLayoutInner({
     ].filter(link => link.show);
 
     const toolsLinks = [
+        { href: "/admin/verificar", label: "Verificar Folio / QR", icon: QrCode, id: "verificar_folio" },
         { href: "/admin/calendar", label: "Calendario", icon: Calendar, id: "calendar"},
         { href: "/admin/reports", label: "Reportes", icon: AreaChart, id: "reports" },
-    ].filter(link => hasAccess(link.id));
+    ].filter(link => link.id === "verificar_folio" || hasAccess(link.id));
 
     const cobranzaLinks = [
         { href: "/admin/cuentas-por-cobrar", label: "Cuentas por Cobrar", icon: DollarSign, id: "accounts_receivable" },

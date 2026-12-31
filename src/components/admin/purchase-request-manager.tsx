@@ -2366,22 +2366,22 @@ function DetalleYRevisionSolicitud({
           {propia && s.estatus === "BORRADOR" && (
             <Button
               size="sm"
+              className="h-8 text-xs"
               disabled={bloqueadoFinDeSemana}
               title={bloqueadoFinDeSemana ? "Bloqueado en fin de semana (disponible de lunes a viernes)" : "Editar y enviar"}
               onClick={alEditarBorrador}
             >
-              <Edit className="h-4 w-4 mr-1.5" /> {bloqueadoFinDeSemana ? "Bloqueado (Fin de semana)" : "Editar y enviar"}
+              <Edit className="h-3.5 w-3.5 mr-1.5" /> {bloqueadoFinDeSemana ? "Bloqueado (Fin de semana)" : "Editar y enviar"}
             </Button>
           )}
-          {puedeGestionarCompras && (s.estatus === "ENVIADA" || s.estatus === "APROBADA") && (
-            <Button variant="outline" size="sm" onClick={() => setModalAccion("devolver")}>
-              <RotateCcw className="h-4 w-4 mr-1.5" /> Devolver para corrección
-            </Button>
-          )}
+          <Button size="sm" className="h-8 text-xs" onClick={handleDescargarPdf} disabled={ocupado}>
+            <FileText className="h-3.5 w-3.5 mr-1.5" /> Descargar PDF
+          </Button>
           {puedeGestionarCompras && !["CANCELADA", "ENTREGADA", "RECHAZADA"].includes(s.estatus) && (
             <Button
               variant={s.urgencia === "URGENTE" ? "destructive" : "outline"}
               size="sm"
+              className="h-8 text-xs"
               disabled={ocupado}
               onClick={async () => {
                 setOcupado(true);
@@ -2399,31 +2399,41 @@ function DetalleYRevisionSolicitud({
                 }
               }}
             >
-              <AlertTriangle className="h-4 w-4 mr-1.5" />
+              <AlertTriangle className="h-3.5 w-3.5 mr-1.5" />
               {s.urgencia === "URGENTE" ? "Quitar Urgente" : "Marcar Urgente"}
             </Button>
           )}
-          <Button size="sm" onClick={handleDescargarPdf} disabled={ocupado}>
-            <FileText className="h-4 w-4 mr-1.5" /> Descargar PDF
-          </Button>
           {puedeGestionarCompras && s.estatus !== "BORRADOR" && s.estatus !== "CANCELADA" && (
             <Button
               variant="outline"
               size="sm"
-              className="text-muted-foreground"
+              className="h-8 text-xs text-muted-foreground"
               onClick={handleExportarContratoV1}
               disabled={ocupado}
               title="Exportación opcional CSV + PDF para sistema local"
             >
-              <Download className="h-4 w-4 mr-1.5" />
+              <Download className="h-3.5 w-3.5 mr-1.5" />
               CSV + PDF (Local)
+            </Button>
+          )}
+          {puedeGestionarCompras && s.estatus === "APROBADA" && !etapa1 && (
+            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setModalAccion("devolver")}>
+              <RotateCcw className="h-3.5 w-3.5 mr-1.5" /> Devolver
             </Button>
           )}
           {((propia && ["BORRADOR", "ENVIADA"].includes(s.estatus)) ||
             (puedeGestionarCompras && !["CANCELADA", "ENTREGADA", "RECHAZADA"].includes(s.estatus))) && (
-            <Button variant="destructive" size="sm" onClick={() => setModalAccion("cancelar")}>
-              Cancelar Solicitud
-            </Button>
+            <>
+              <span className="hidden sm:inline-block h-5 w-px bg-border mx-0.5" />
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs border-destructive/40 text-destructive hover:bg-destructive hover:text-destructive-foreground"
+                onClick={() => setModalAccion("cancelar")}
+              >
+                Cancelar
+              </Button>
+            </>
           )}
         </div>
       </div>
@@ -2436,6 +2446,66 @@ function DetalleYRevisionSolicitud({
             <span className="opacity-80">— Edita lo necesario y vuelve a enviarla.</span>
           </div>
         </div>
+      )}
+
+      {/* Panel de Decisión compacto (arriba de Datos Generales) */}
+      {(etapa1 || etapa2) && (
+        <Card className="border-primary/30 bg-primary/5 shadow-none">
+          <CardContent className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <p className="font-semibold text-sm">
+              {etapa2
+                ? `Pendiente de autorización · ${pesos(s.autorizacion!.monto)} sin IVA (${s.autorizacion!.proveedor})`
+                : "Pendiente de aprobación"}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {etapa1 ? (
+                <>
+                  <Button
+                    size="sm"
+                    className="h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                    onClick={() => setModalAccion("aprobar")}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" /> Aprobar
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 text-xs bg-background"
+                    onClick={() => setModalAccion("devolver")}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 mr-1.5" /> Devolver
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    size="sm"
+                    className="h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                    onClick={() => setModalAccion("autorizar")}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" /> Autorizar
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 text-xs bg-background"
+                    onClick={() => setModalAccion("recotizar")}
+                  >
+                    Recotizar
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 text-xs border-destructive/40 text-destructive bg-background hover:bg-destructive hover:text-destructive-foreground"
+                    onClick={() => setModalAccion("rechazarCompra")}
+                  >
+                    Rechazar
+                  </Button>
+                </>
+              )}
+            </div>
+          </CardContent>
+        </Card>
       )}
 
       {/* Datos Generales (Siempre al principio al abrir el folio) */}
@@ -2697,50 +2767,6 @@ function DetalleYRevisionSolicitud({
           </div>
         </CardContent>
       </Card>
-
-      {/* Panel de Decisión para Jefe de Área / Dirección */}
-      {(etapa1 || etapa2) && (
-        <Card className="border-primary/40 bg-primary/5">
-          <CardContent className="p-4 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <p className="font-semibold text-sm">
-                {etapa2
-                  ? `¿Autorizas la compra cotizada por ${pesos(s.autorizacion!.monto)} sin IVA (${s.autorizacion!.proveedor})?`
-                  : "¿Se necesita este material en el área y las cantidades son correctas?"}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {etapa2
-                  ? `Nivel requerido por matriz: ${NIVELES[s.autorizacion!.nivel]}`
-                  : "Etapa 1: Aprobación de necesidad para pasar a Compras."}
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {etapa1 ? (
-                <>
-                  <Button size="sm" onClick={() => setModalAccion("aprobar")}>
-                    <CheckCircle2 className="h-4 w-4 mr-1.5" /> Aprobar (pasar a Compras)
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => setModalAccion("devolver")}>
-                    <RotateCcw className="h-4 w-4 mr-1.5" /> No aprobar (corregir y reenviar)
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button size="sm" onClick={() => setModalAccion("autorizar")}>
-                    <CheckCircle2 className="h-4 w-4 mr-1.5" /> Autorizar Compra
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => setModalAccion("recotizar")}>
-                    Pedir otra cotización
-                  </Button>
-                  <Button variant="destructive" size="sm" onClick={() => setModalAccion("rechazarCompra")}>
-                    Rechazar Compra
-                  </Button>
-                </>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      )}
 
       {/* Panel de Evaluación y Surtido del Pedido (Solo visible para Compras / Almacén) */}
       {puedeGestionarCompras && !["CANCELADA", "ENTREGADA", "RECHAZADA"].includes(s.estatus) && (

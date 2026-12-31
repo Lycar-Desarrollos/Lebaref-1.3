@@ -4,6 +4,7 @@ import autoTable from "jspdf-autotable";
 import QRCode from "qrcode";
 import { LOGO_BASE64 } from "./logo-base64";
 import { getAutoTableJustifyHooks } from "./pdf-text-utils";
+import { construirUrlVerificacionFolio } from "./verificador-folios";
 import type { Area, Familia, Partida, Proyecto, Solicitud } from "./solicitudes-tipos";
 import { ESTATUS, LUGARES, MODALIDADES, NIVELES } from "./solicitudes-tipos";
 
@@ -287,7 +288,7 @@ async function paginaPdf(
   doc.text(`${MODALIDADES[s.modalidad]} · Estatus: ${ESTATUS[s.estatus]?.etiqueta ?? s.estatus}`, m + 30, 22);
 
   try {
-    const qr = await QRCode.toDataURL(s.folioWeb, { margin: 0, width: 160 });
+    const qr = await QRCode.toDataURL(construirUrlVerificacionFolio(s.folioWeb), { margin: 0, width: 160 });
     doc.addImage(qr, "PNG", ancho - m - 20, 8, 20, 20);
   } catch {
     // Continuar si el QR no se pudo generar
